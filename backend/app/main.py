@@ -107,6 +107,11 @@ class ImagePatch(BaseModel):
     filename: Optional[str] = Field(None, max_length=255)
 
 
+class FoldersRequest(BaseModel):
+    group: str = Field(..., min_length=1, max_length=100)
+    paths: list[str] = Field(..., max_length=10000)
+
+
 class CompareRequest(BaseModel):
     image_ids: Optional[list[str]] = Field(None, description="Какие фото сравнить (или group)")
     group: Optional[str] = None
@@ -144,13 +149,14 @@ async def upload_images(
     detect: bool = Form(True, description="Сразу искать эталон и калибровать"),
     marker_size_mm: Optional[float] = Form(None, gt=0),
     group: Optional[str] = Form(None),
+    folder_path: str = Form("", description="Относительный путь папки внутри библиотеки"),
 ):
     results, errors = [], []
     for f in files:
         t0 = time.perf_counter()
         try:
             data = await f.read()
-            meta, _ = store.add_image(f.filename or "photo.jpg", data, group=group or None)
+            meta, _ = store.add_image(f.filename or "photo.jpg", data, group=group or None, folder_path=folder_path)
             if detect:
                 meta = service.run_detection(store, meta["id"], marker_size_mm=marker_size_mm)
             v = service.image_view(meta)
@@ -167,6 +173,16 @@ async def upload_images(
 @app.get("/api/images", tags=["Фото"], summary="Список фото")
 def list_images(group: Optional[str] = None, with_measurements: bool = True):
     return {"images": [service.image_view(m, with_measurements) for m in store.list(group)]}
+
+
+@app.get("/api/folders", tags=["Фото"], summary="Папки библиотеки, включая пустые")
+def list_folders(group: str = Query(..., min_length=1, max_length=100)):
+    return {"folders": store.list_folders(group)}
+
+
+@app.post("/api/folders", tags=["Фото"], summary="Сохранить структуру импортируемой папки")
+def add_folders(body: FoldersRequest):
+    return {"folders": store.add_folders(body.group, body.paths)}
 
 
 @app.get("/api/groups", tags=["Фото"], summary="Список групп (серий)")

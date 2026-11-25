@@ -68,9 +68,11 @@ uvicorn app.main:app --reload --port 8000
 | Метод | Адрес | Что делает |
 |---|---|---|
 | GET | `/api/health` | проверка, что сервер жив |
-| POST | `/api/images` | загрузить фото (multipart, поле `files`, можно несколько). Поля формы: `detect` (true), `marker_size_mm`, `group` |
+| POST | `/api/images` | загрузить фото (multipart, поле `files`, можно несколько). Поля формы: `detect` (true), `marker_size_mm`, `group`, `folder_path` (путь внутри библиотеки, по умолчанию корень) |
 | GET | `/api/images?group=` | список фото со статусом, калибровкой и измерениями |
 | GET | `/api/groups` | список групп (серий) |
+| GET | `/api/folders?group=...` | дерево папок библиотеки как список относительных путей, включая пустые |
+| POST | `/api/folders` | добавить пути с родителями: JSON `{ "group": "...", "paths": ["Серия/Образец"] }` |
 | GET | `/api/images/{id}` | одно фото |
 | PATCH | `/api/images/{id}` | `{"group": "Эксперимент 1", "note": "...", "filename": "..."}` |
 | DELETE | `/api/images/{id}` | удалить фото |

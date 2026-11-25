@@ -93,6 +93,7 @@ def image_view(meta: dict, with_measurements: bool = True) -> dict:
         "rotated_by_exif": meta["rotated_by_exif"],
         "created_at": meta["created_at"],
         "group": meta.get("group"),
+        "folder_path": meta.get("folder_path", ""),
         "note": meta.get("note"),
         "status": image_status(meta),
         "urls": _image_urls(meta["id"]),
@@ -384,6 +385,7 @@ CSV_COLUMNS = [
     ("perimeter_mm", "Периметр, мм"),
     ("px_per_mm", "Масштаб, пикс/мм"),
     ("measured_at", "Дата"),
+    ("folder_path", "Папка"),
 ]
 
 
@@ -407,6 +409,7 @@ def export_rows(store: Store, image_ids: list[str] | None = None, group: str | N
             warns = (cal or {}).get("warnings", []) + v.get("warnings", [])
             rows.append({
                 "image_filename": m["filename"],
+                "folder_path": m.get("folder_path", ""),
                 "image_id": m["id"],
                 "group": m.get("group") or "",
                 "measurement_id": r["id"],

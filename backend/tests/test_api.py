@@ -167,8 +167,9 @@ def test_csv_has_only_six_columns_and_local_date():
     client.post(f"/api/images/{v['id']}/measurements", json={"points": obj.tolist()})
     r = client.get("/api/export.csv", params={"image_ids": v["id"], "tz": 180})
     rows = list(csv.reader(io.StringIO(r.content.decode("utf-8-sig")), delimiter=";"))
-    assert rows[0] == ["Файл", "Площадь, мм²", "Площадь, см²", "Периметр, мм", "Масштаб, пикс/мм", "Дата"]
-    name, mm2, cm2, perim, ppm, date = rows[1]
+    assert rows[0] == ["Файл", "Площадь, мм²", "Площадь, см²", "Периметр, мм", "Масштаб, пикс/мм", "Дата", "Папка"]
+    name, mm2, cm2, perim, ppm, date, folder = rows[1]
+    assert folder == ""
     assert name == "csv.jpg"
     assert float(mm2.replace(",", ".")) == pytest.approx(1200, rel=0.015)
     assert float(cm2.replace(",", ".")) == pytest.approx(12, rel=0.015)

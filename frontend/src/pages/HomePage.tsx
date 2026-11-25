@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { useSearchParams } from 'react-router'
 import { ImagePlus } from 'lucide-react'
 import { toast } from 'sonner'
 import AppHeader from '@/components/AppHeader'
 import CompareView from '@/components/CompareView'
 import Editor from '@/components/Editor'
-import EmptyState, { LoadingState } from '@/components/EmptyState'
+import EmptyState, { FolderEmptyState, LoadingState } from '@/components/EmptyState'
 import PhotoList, { PhotoStrip } from '@/components/PhotoList'
 import { Shell } from '@/components/Workspace'
 import { api } from '@/lib/api'
@@ -16,58 +17,97 @@ import { downloadBlob } from '@/lib/report'
 import type { Photo } from '@/lib/types'
 import { useMobile } from '@/lib/useMobile'
 import { useServerSync } from '@/lib/useServerSync'
+import { directoryPicker, filesFromDrop, filesFromInput, folderAncestors, readDirectory, type FolderImport } from '@/lib/folders'
 
 type Patch = Partial<Photo> | ((p: Photo) => Partial<Photo>)
 
 export default function HomePage() {
   const [photos, setPhotos] = useState<Photo[]>([])
+  const [folders, setFolders] = useState<string[]>([])
+  const [searchParams, setSearchParams] = useSearchParams()
+  const currentFolder = searchParams.get('folder') ?? ''
+  const [readingFolder, setReadingFolder] = useState(false)
   const [activeId, setActiveId] = useState<string | null>(null)
   // «Масштабирование»: picking — идёт выбор фото, picked — выбранные по порядку, normIds — уже приведённые
   const [picking, setPicking] = useState(false)
   const mobile = useMobile()
   const [picked, setPicked] = useState<string[]>([])
   const [normIds, setNormIds] = useState<string[] | null>(null)
+  const [selectionFolder, setSelectionFolder] = useState(currentFolder)
   const [dragOver, setDragOver] = useState(false)
   const dragDepth = useRef(0)
   const fileInput = useRef<HTMLInputElement>(null)
   const folderInput = useRef<HTMLInputElement>(null)
 
-  const active = photos.find((p) => p.id === activeId) ?? photos[0] ?? null
+  const folderPhotos = useMemo(() => {
+    const items = photos.filter((p) => p.folderPath === currentFolder)
+    return currentFolder ? items.sort((a, b) => a.name.localeCompare(b.name, 'ru', { numeric: true })) : items
+  }, [photos, currentFolder])
+  const allFolders = useMemo(() => [...new Set([...folders, ...photos.flatMap((p) => folderAncestors(p.folderPath))])], [folders, photos])
+  const active = folderPhotos.find((p) => p.id === activeId) ?? folderPhotos[0] ?? null
+
+  const openFolder = useCallback((path: string) => {
+    if (path === currentFolder) return
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev)
+      if (path) next.set('folder', path)
+      else next.delete('folder')
+      return next
+    })
+  }, [setSearchParams, currentFolder])
+
+  // Сбрасываем выбор до отрисовки другой папки, включая «Назад/Вперёд» браузера.
+  if (selectionFolder !== currentFolder) {
+    setSelectionFolder(currentFolder)
+    setActiveId(null)
+    setPicking(false)
+    setPicked([])
+    setNormIds(null)
+  }
 
   const updatePhoto = useCallback((id: string, patch: Patch) => {
     setPhotos((prev) => prev.map((p) => (p.id === id ? { ...p, ...(typeof patch === 'function' ? patch(p) : patch) } : p)))
   }, [])
 
   const sync = useServerSync(photos, updatePhoto)
-  const photosRef = useRef(photos)
-  useEffect(() => {
-    photosRef.current = photos
-  }, [photos])
 
   // Фото этого браузера уже лежат на сервере — показываем их после перезагрузки страницы
   const restored = useRef(false)
   useEffect(() => {
     if (restored.current) return
     restored.current = true
-    api
-      .listImages(workspaceId())
-      .then(({ images }) => {
-        if (!images.length) return
+    Promise.all([api.listImages(workspaceId()), api.listFolders(workspaceId())])
+      .then(([{ images }, { folders: savedFolders }]) => {
+        setFolders((prev) => [...new Set([...prev, ...savedFolders])])
         const items = images.map(photoFromServer)
         items.forEach(({ photo, links }) => sync.register(photo, links))
-        setPhotos((prev) => [...items.map((i) => i.photo), ...prev])
+        setPhotos((prev) => [...items.map((i) => i.photo).filter((p) => !prev.some((old) => old.serverId === p.serverId)), ...prev])
       })
       .catch((e: Error) => toast.error(e.message))
   }, [sync])
 
   const addFiles = useCallback(
-    async (files: File[]) => {
-      const images = files.filter(isImageFile)
+    async (batch: FolderImport) => {
+      const images = batch.files.filter(({ file }) => isImageFile(file))
+      const paths = [...new Set([...batch.folders, ...images.flatMap(({ folderPath }) => folderAncestors(folderPath))])]
+      if (paths.length) {
+        try {
+          const { folders: savedFolders } = await api.addFolders(workspaceId(), paths)
+          setFolders((prev) => [...new Set([...prev, ...savedFolders])])
+        } catch (e) {
+          toast.error(e instanceof Error ? e.message : 'Не удалось сохранить структуру папок')
+          return
+        }
+      }
+      const destination = batch.roots.length ? (batch.roots.length === 1 ? batch.roots[0] : '') : (images[0]?.folderPath ?? currentFolder)
+      if (batch.roots.length || images.length) openFolder(destination)
       if (!images.length) {
-        if (files.length) toast.error('Среди файлов нет фото. Выберите JPG, PNG, TIFF или HEIC')
+        if (paths.length) toast.info('Структура папок загружена. Поддерживаемых фото в ней нет')
+        else if (batch.files.length) toast.error('Среди файлов нет фото. Выберите JPG, PNG, TIFF или HEIC')
         return
       }
-      const created = images.map(createPhoto)
+      if (batch.files.length > images.length) toast.info(`Файлов других форматов пропущено: ${batch.files.length - images.length}`)
+      const created = images.map(({ file, folderPath }) => createPhoto(file, folderPath))
       setPhotos((prev) => [...prev, ...created])
       setActiveId(created[0].id)
       setPicking(false)
@@ -79,16 +119,13 @@ export default function HomePage() {
       // по одному: сервер на каждом фото ищет эталон
       for (const [i, photo] of created.entries()) {
         try {
-          const { images: [image] } = await api.uploadImage(await compressForUpload(images[i]), workspaceId())
+          const { images: [image] } = await api.uploadImage(await compressForUpload(images[i].file), workspaceId(), photo.folderPath)
+          if (!image) throw new Error('Сервер не вернул загруженное фото')
           URL.revokeObjectURL(photo.url)
-          // фото удалили, пока оно загружалось
-          if (!photosRef.current.some((p) => p.id === photo.id)) {
-            api.deleteImage(image.id).catch(() => {})
-            continue
-          }
           const ready: Photo = {
             ...photo,
             serverId: image.id,
+            name: image.filename,
             url: image.urls.file,
             width: image.width,
             height: image.height,
@@ -100,7 +137,8 @@ export default function HomePage() {
           if (!ready.marker) missing++
           if (image.detection?.warnings?.some((w) => w.code === 'MARKER_BY_COLOR')) byColor.push(photo.name)
         } catch (e) {
-          failed.push(`${photo.name} — ${e instanceof Error ? e.message : 'ошибка'}`)
+          URL.revokeObjectURL(photo.url)
+          failed.push(`${photo.folderPath ? `${photo.folderPath}/` : ''}${photo.name} — ${e instanceof Error ? e.message : 'ошибка'}`)
           setPhotos((prev) => prev.filter((p) => p.id !== photo.id))
         }
       }
@@ -111,18 +149,18 @@ export default function HomePage() {
       if (byColor.length)
         toast.warning(`Эталон найден по цвету: ${byColor.join(', ')}. Проверьте, что это квадрат 1×1 см, а не наклейка или этикетка`)
     },
-    [updatePhoto, sync],
+    [updatePhoto, sync, currentFolder, openFolder],
   )
 
   // Вставка фото из буфера обмена
   useEffect(() => {
     function onPaste(e: ClipboardEvent) {
       const files = Array.from(e.clipboardData?.files ?? []).filter(isImageFile)
-      if (files.length) addFiles(files)
+      if (files.length) void addFiles(filesFromInput(files, currentFolder))
     }
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
-  }, [addFiles])
+  }, [addFiles, currentFolder])
 
   // C — выбрать фото для приведения к масштабу, Esc — отменить выбор
   useEffect(() => {
@@ -131,7 +169,7 @@ export default function HomePage() {
       if (e.metaKey || e.ctrlKey || e.altKey) return
       const key = e.key.toLowerCase()
       if (key === 'escape' && picking) setPicking(false)
-      else if ((key === 'c' || key === 'с') && photos.length) {
+      else if ((key === 'c' || key === 'с') && folderPhotos.length) {
         e.preventDefault()
         toggleScaleMode()
       }
@@ -144,9 +182,17 @@ export default function HomePage() {
     const index = photos.findIndex((p) => p.id === id)
     const photo = photos[index]
     if (!photo) return
+    if (photo.status === 'loading') {
+      toast.info('Дождитесь завершения загрузки фото')
+      return
+    }
     const rest = photos.filter((p) => p.id !== id)
     setPhotos(rest)
-    if (active?.id === id) setActiveId(rest[Math.min(index, rest.length - 1)]?.id ?? null)
+    if (active?.id === id) {
+      const siblings = folderPhotos.filter((p) => p.id !== id)
+      const folderIndex = folderPhotos.findIndex((p) => p.id === id)
+      setActiveId(siblings[Math.min(folderIndex, siblings.length - 1)]?.id ?? null)
+    }
     setPicked((prev) => prev.filter((x) => x !== id))
     if (normIds?.includes(id)) {
       const left = normIds.filter((x) => x !== id)
@@ -200,7 +246,7 @@ export default function HomePage() {
 
   // «Выбрать все»: отмечает все фото с эталоном (уже отмеченные сохраняют свои номера), повторно — снимает всё
   function pickAll() {
-    const ready = photos.filter((p) => p.marker && p.status === 'ready').map((p) => p.id)
+    const ready = folderPhotos.filter((p) => p.marker && p.status === 'ready').map((p) => p.id)
     const all = ready.length > 0 && ready.every((id) => picked.includes(id))
     setPicked(all ? [] : [...picked.filter((id) => ready.includes(id)), ...ready.filter((id) => !picked.includes(id))])
   }
@@ -218,12 +264,12 @@ export default function HomePage() {
 
   // Отчёт собирает сервер: дожидаемся, пока туда дойдут последние правки
   async function saveReport() {
-    const ids = photos.filter((p) => p.serverId && p.status === 'ready').map((p) => p.serverId!)
+    const ids = folderPhotos.filter((p) => p.serverId && p.status === 'ready').map((p) => p.serverId!)
     if (!ids.length) {
-      toast.error('Сначала добавьте фото')
+      toast.error('Откройте папку с фото или добавьте снимки в текущую папку')
       return
     }
-    if (!photos.some((p) => p.areas.some((a) => a.closed))) {
+    if (!folderPhotos.some((p) => p.areas.some((a) => a.closed))) {
       toast.error('Обведите хотя бы одну область: в отчёт попадают измерения')
       return
     }
@@ -238,10 +284,10 @@ export default function HomePage() {
 
   // «Сохранить файлы»: фото в общем масштабе с контурами и подписью. Если масштаб уже приведён — только эти фото
   async function saveFiles() {
-    const list = (normIds ? photos.filter((p) => normIds.includes(p.id)) : photos).filter((p) => p.serverId && p.status === 'ready')
+    const list = (normIds ? folderPhotos.filter((p) => normIds.includes(p.id)) : folderPhotos).filter((p) => p.serverId && p.status === 'ready')
     const ready = list.filter((p) => p.marker)
     if (!list.length) {
-      toast.error('Сначала добавьте фото')
+      toast.error('Откройте папку с фото или добавьте снимки в текущую папку')
       return
     }
     if (!ready.length) {
@@ -265,13 +311,52 @@ export default function HomePage() {
     fileInput.current?.click()
   }
 
+  async function pickFolder() {
+    const picker = directoryPicker()
+    if (!picker) {
+      folderInput.current?.click()
+      return
+    }
+    setReadingFolder(true)
+    try {
+      const handle = await picker.call(window, { mode: 'read' })
+      const batch = await readDirectory(handle)
+      setReadingFolder(false)
+      void addFiles(batch)
+    } catch (e) {
+      if (!(e instanceof DOMException && e.name === 'AbortError')) {
+        toast.error(e instanceof Error ? e.message : 'Не удалось прочитать папку')
+      }
+    } finally {
+      setReadingFolder(false)
+    }
+  }
+
+  async function dropFiles(transfer: DataTransfer) {
+    setReadingFolder(true)
+    try {
+      const batch = await filesFromDrop(transfer, currentFolder)
+      setReadingFolder(false)
+      void addFiles(batch)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Не удалось прочитать папку')
+    } finally {
+      setReadingFolder(false)
+    }
+  }
+
   const hasFiles = (e: DragEvent) => e.dataTransfer.types.includes('Files')
 
   // Список фото в правой панели; на телефоне — лента миниатюр под фото
   const List = mobile ? PhotoStrip : PhotoList
   const panel = (
     <List
-      photos={photos}
+      photos={folderPhotos}
+      allPhotos={photos}
+      folders={allFolders}
+      currentFolder={currentFolder}
+      onFolderOpen={openFolder}
+      readingFolder={readingFolder}
       activeId={active?.id ?? null}
       picking={picking}
       picked={picked}
@@ -280,7 +365,7 @@ export default function HomePage() {
       onToggle={togglePick}
       onRemove={removePhoto}
       onAdd={pickFiles}
-      onAddFolder={() => folderInput.current?.click()}
+      onAddFolder={pickFolder}
       onSelectAll={pickAll}
       onApply={applyScale}
       onReset={resetScale}
@@ -289,7 +374,7 @@ export default function HomePage() {
   )
 
   // Приведённое фото показываем в общем масштабе со всеми приведёнными
-  const normPhotos = normIds ? photos.filter((p) => normIds.includes(p.id) && p.marker && p.width) : []
+  const normPhotos = normIds ? folderPhotos.filter((p) => normIds.includes(p.id) && p.marker && p.width) : []
   const activeScale = active ? scaleOf(active) : null
   const norm =
     active && activeScale && normPhotos.length >= 2 && normPhotos.includes(active)
@@ -298,14 +383,16 @@ export default function HomePage() {
 
   // В режиме «Масштабирование» вместо редактора — выбранные фото рядом, по порядку выбора
   const pickedPhotos = picked
-    .map((id) => photos.find((p) => p.id === id))
+    .map((id) => folderPhotos.find((p) => p.id === id))
     .filter((p): p is Photo => !!p && p.status === 'ready' && !!p.marker && !!p.width)
 
   let view
   if (picking) {
     view = <CompareView photos={pickedPhotos} />
   } else if (!active) {
-    view = <EmptyState onPick={pickFiles} />
+    view = currentFolder || allFolders.length
+      ? <FolderEmptyState path={currentFolder} onPick={pickFiles} />
+      : <EmptyState onPick={pickFiles} />
   } else if (active.status === 'ready') {
     view = (
       <Editor
@@ -337,7 +424,7 @@ export default function HomePage() {
         e.preventDefault()
         dragDepth.current = 0
         setDragOver(false)
-        addFiles(Array.from(e.dataTransfer.files))
+        void dropFiles(e.dataTransfer)
       }}
     >
       <AppHeader picking={picking} normalized={!!normIds} onScale={toggleScaleMode} onSaveCsv={saveReport} onSaveFiles={saveFiles} />
@@ -347,7 +434,7 @@ export default function HomePage() {
         <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-lab-blue/15 p-6 backdrop-blur-[2px]">
           <div className="flex flex-col items-center gap-3 border-2 border-dashed border-lab-blue bg-lab-bg px-10 py-8 text-center shadow-[0_0_40px_rgba(81,112,255,.45)]">
             <ImagePlus className="size-8 text-lab-red" />
-            <p className="font-mono text-sm tracking-[.08em]">ОТПУСТИТЕ, ЧТОБЫ ДОБАВИТЬ ФОТО</p>
+            <p className="font-mono text-sm tracking-[.08em]">ОТПУСТИТЕ, ЧТОБЫ ДОБАВИТЬ ФОТО ИЛИ ПАПКУ</p>
           </div>
         </div>
       )}
@@ -358,8 +445,9 @@ export default function HomePage() {
         accept="image/*"
         multiple
         hidden
+        aria-label="Выбрать фото"
         onChange={(e) => {
-          addFiles(Array.from(e.target.files ?? []))
+          void addFiles(filesFromInput(Array.from(e.target.files ?? []), currentFolder))
           e.target.value = ''
         }}
       />
@@ -368,9 +456,10 @@ export default function HomePage() {
         type="file"
         multiple
         hidden
+        aria-label="Выбрать папку"
         {...{ webkitdirectory: '' }}
         onChange={(e) => {
-          addFiles(Array.from(e.target.files ?? []))
+          void addFiles(filesFromInput(Array.from(e.target.files ?? [])))
           e.target.value = ''
         }}
       />

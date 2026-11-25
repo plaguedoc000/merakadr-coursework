@@ -33,6 +33,21 @@ def new_id() -> str:
     return uuid.uuid4().hex[:12]
 
 
+def validate_folder_path(path: str) -> str:
+    # Это метаданные библиотеки, а не путь на диске сервера.
+    if path and (len(path) > 4096 or any(
+        part in ("", ".", "..") or len(part) > 255 or ":" in part or "\\" in part
+        or any(ord(c) < 32 for c in part) for part in path.split("/")
+    )):
+        raise AppError("BAD_FOLDER_PATH", "Некорректный относительный путь папки", 422)
+    return path
+
+
+def folder_ancestors(path: str) -> list[str]:
+    parts = path.split("/") if path else []
+    return ["/".join(parts[:i]) for i in range(1, len(parts) + 1)]
+
+
 class Store:
     def __init__(self, root: Path):
         self.root = Path(root)
@@ -41,6 +56,10 @@ class Store:
         self._lock = threading.RLock()
         self._meta: dict[str, dict] = {}
         self._cache: OrderedDict[str, np.ndarray] = OrderedDict()
+        self._folders_file = self.root / "folders.json"
+        self._folders: dict[str, list[str]] = (
+            json.loads(self._folders_file.read_text(encoding="utf-8")) if self._folders_file.exists() else {}
+        )
         self._load_all()
 
     # ------------------------------------------------------------ служебное
@@ -63,7 +82,33 @@ class Store:
         os.replace(tmp, d / "meta.json")
 
     # ------------------------------------------------------------ фото
-    def add_image(self, filename: str, data: bytes, group: str | None = None) -> tuple[dict, np.ndarray]:
+    def list_folders(self, group: str) -> list[str]:
+        with self._lock:
+            paths = set(self._folders.get(group, []))
+            for meta in self._meta.values():
+                if meta.get("group") == group:
+                    paths.update(folder_ancestors(meta.get("folder_path", "")))
+            return sorted(paths)
+
+    def add_folders(self, group: str, paths: list[str]) -> list[str]:
+        additions = {parent for path in paths for parent in folder_ancestors(validate_folder_path(path))}
+        with self._lock:
+            merged = sorted(set(self.list_folders(group)) | additions)
+            folders = {**self._folders, group: merged}
+            tmp = self._folders_file.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(folders, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, self._folders_file)
+            self._folders = folders
+            return merged
+
+    def add_image(self, filename: str, data: bytes, group: str | None = None,
+                  folder_path: str = "") -> tuple[dict, np.ndarray]:
+        validate_folder_path(folder_path)
+        # При webkitdirectory multipart filename может включать весь относительный путь.
+        # Папка хранится отдельно; имя снимка всегда остаётся именем одного файла.
+        filename = filename.replace("\\", "/").rsplit("/", 1)[-1] or "photo.jpg"
+        if folder_path and not group:
+            raise AppError("FOLDER_WITHOUT_GROUP", "Для папки нужна группа библиотеки", 422)
         if len(data) == 0:
             raise AppError("EMPTY_FILE", f"Файл «{filename}» пустой", 422)
         if len(data) > config.MAX_UPLOAD_MB * 1024 * 1024:
@@ -93,12 +138,15 @@ class Store:
             "focal35_mm": info.get("focal35_mm"),
             "created_at": now_iso(),
             "group": group or None,
+            "folder_path": folder_path,
             "note": None,
             "detection": None,
             "calibration": None,
             "measurements": [],
         }
         with self._lock:
+            if folder_path:
+                self.add_folders(group, [folder_path])
             self._write_meta(meta)
             self._meta[image_id] = meta
             self._remember(image_id, bgr)

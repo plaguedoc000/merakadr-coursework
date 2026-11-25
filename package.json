@@ -7,7 +7,7 @@
     "dev:api": "cd backend && uv run uvicorn app.main:app --reload --port 8010",
     "dev:web": "npm --prefix frontend run dev",
     "build": "npm --prefix frontend run build",
-    "test": "cd backend && uv run pytest -q",
+    "test": "npm --prefix frontend test && cd backend && uv run pytest -q",
     "check": "npm run build && npm test"
   },
   "devDependencies": {

@@ -3,8 +3,9 @@ import { Check, FolderOpen, Loader2, Plus, X } from 'lucide-react'
 import { scaleOf } from '@/lib/measure'
 import type { Photo } from '@/lib/types'
 import { cn } from '@/lib/utils'
+import FolderBrowser, { type FolderBrowserProps } from '@/components/FolderBrowser'
 
-type Props = {
+type Props = FolderBrowserProps & {
   photos: Photo[]
   activeId: string | null
   picking: boolean
@@ -19,6 +20,7 @@ type Props = {
   onApply: () => void
   onReset: () => void
   onCancel: () => void
+  readingFolder: boolean
 }
 
 const TW = 270
@@ -26,7 +28,7 @@ const TH = 180
 
 // Правая панель: количество фото, «Добавить фото» и крупные миниатюры. В режиме «Масштабирование»
 // на миниатюрах номера выбора, а после приведения фото уменьшаются до общего масштаба
-export default function PhotoList({ photos, activeId, picking, picked, normIds, onOpen, onToggle, onRemove, onAdd, onAddFolder, onSelectAll, onApply, onReset, onCancel }: Props) {
+export default function PhotoList({ photos, activeId, picking, picked, normIds, onOpen, onToggle, onRemove, onAdd, onAddFolder, onSelectAll, onApply, onReset, onCancel, readingFolder, ...folderProps }: Props) {
   const fit = (p: Photo) => Math.min(TW / p.width, TH / p.height)
   const normed = photos.filter((p) => normIds?.includes(p.id) && p.marker && p.width)
   // общий масштаб миниатюр: самый мелкий, при котором влезает каждое приведённое фото
@@ -53,13 +55,17 @@ export default function PhotoList({ photos, activeId, picking, picked, normIds, 
         <button
           type="button"
           onClick={onAddFolder}
-          title="Добавить все фото из папки"
+          title="Добавить папку с подпапками"
           aria-label="Добавить папку с фото"
-          className="flex size-10 shrink-0 items-center justify-center border border-dashed border-lab-sky/45 text-lab-text/75 transition-colors outline-none hover:border-lab-sky hover:text-white focus-visible:ring-2 focus-visible:ring-lab-blue"
+          disabled={readingFolder}
+          className="flex size-10 shrink-0 items-center justify-center border border-dashed border-lab-sky/45 text-lab-text/75 transition-colors outline-none hover:border-lab-sky hover:text-white focus-visible:ring-2 focus-visible:ring-lab-blue disabled:opacity-50"
         >
-          <FolderOpen className="size-4" />
+          {readingFolder ? <Loader2 className="size-4 animate-spin" /> : <FolderOpen className="size-4" />}
         </button>
       </div>
+
+      <FolderBrowser {...folderProps} />
+      <ImportStatus photos={folderProps.allPhotos} readingFolder={readingFolder} />
 
       <div className="grid grid-cols-[270px] justify-center gap-3.5">
         {photos.map((photo, index) => {
@@ -80,6 +86,7 @@ export default function PhotoList({ photos, activeId, picking, picked, normIds, 
                 onClick={() => (picking ? onToggle(photo) : onOpen(photo.id))}
                 aria-pressed={picking ? order >= 0 : photo.id === activeId}
                 aria-label={`${picking ? 'Отметить' : 'Открыть'} фото ${index + 1}: ${photo.name}`}
+                title={photo.name}
                 className="relative block size-full overflow-hidden outline-offset-2 focus-visible:ring-2 focus-visible:ring-lab-blue"
                 style={{ ...border, opacity: picking && !ok ? 0.45 : 1 }}
               >
@@ -131,13 +138,11 @@ export default function PhotoList({ photos, activeId, picking, picked, normIds, 
                     {order >= 0 ? order + 1 : ''}
                   </span>
                 )}
-                {picking && !ok && (
-                  <span className="absolute inset-x-0 bottom-0 bg-lab-bg/85 px-2 py-[5px] text-left font-mono text-[11px] font-medium text-[#FF8A9C]">
-                    нет эталона — отметьте E
-                  </span>
-                )}
+                <span className={cn('absolute inset-x-0 bottom-0 truncate bg-lab-bg/85 px-2 py-[5px] text-left font-mono text-[11px] font-medium', picking && !ok ? 'text-[#FF8A9C]' : 'text-lab-text/85')}>
+                  {picking && !ok ? 'нет эталона — отметьте E' : photo.name}
+                </span>
               </button>
-              {!picking && (
+              {!picking && photo.status === 'ready' && (
                 <button
                   type="button"
                   onClick={() => onRemove(photo.id)}
@@ -212,7 +217,7 @@ export default function PhotoList({ photos, activeId, picking, picked, normIds, 
 
 // Телефон: лента миниатюр под фото, листается пальцем. «+» — снять или выбрать фото.
 // В «Масштабировании» нажатие отмечает фото (номер — порядок выбора), а под лентой — «Привести» и «Отмена»
-export function PhotoStrip({ photos, activeId, picking, picked, normIds, onOpen, onToggle, onRemove, onAdd, onSelectAll, onApply, onReset, onCancel }: Props) {
+export function PhotoStrip({ photos, activeId, picking, picked, normIds, onOpen, onToggle, onRemove, onAdd, onAddFolder, onSelectAll, onApply, onReset, onCancel, readingFolder, ...folderProps }: Props) {
   const row = useRef<HTMLDivElement>(null)
   const pickable = photos.filter((p) => p.marker && p.status === 'ready')
   const allPicked = pickable.length > 0 && pickable.every((p) => picked.includes(p.id))
@@ -224,6 +229,8 @@ export function PhotoStrip({ photos, activeId, picking, picked, normIds, onOpen,
 
   return (
     <>
+      <FolderBrowser {...folderProps} compact />
+      <ImportStatus photos={folderProps.allPhotos} readingFolder={readingFolder} />
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -232,6 +239,15 @@ export function PhotoStrip({ photos, activeId, picking, picked, normIds, onOpen,
           className="flex size-14 shrink-0 touch-manipulation items-center justify-center border border-dashed border-lab-sky/50 text-lab-text/80 [-webkit-tap-highlight-color:transparent]"
         >
           <Plus className="size-6" />
+        </button>
+        <button
+          type="button"
+          onClick={onAddFolder}
+          disabled={readingFolder}
+          aria-label="Добавить папку с фото"
+          className="flex size-11 shrink-0 items-center justify-center border border-dashed border-lab-sky/50 text-lab-text/80 outline-none hover:bg-lab-blue/15 focus-visible:ring-2 focus-visible:ring-lab-blue disabled:opacity-50"
+        >
+          <FolderOpen className="size-5" />
         </button>
         <div ref={row} className="flex min-w-0 flex-1 gap-2 overflow-x-auto overscroll-x-contain py-0.5 [scrollbar-width:none]">
           {photos.map((photo, index) => {
@@ -267,7 +283,7 @@ export function PhotoStrip({ photos, activeId, picking, picked, normIds, onOpen,
                   )}
                 </button>
                 {/* удалить можно открытое фото; после удаления есть «Вернуть» */}
-                {active && !picking && (
+                {active && !picking && photo.status === 'ready' && (
                   <button
                     type="button"
                     onClick={() => onRemove(photo.id)}
@@ -320,5 +336,14 @@ export function PhotoStrip({ photos, activeId, picking, picked, normIds, onOpen,
         </div>
       )}
     </>
+  )
+}
+
+function ImportStatus({ photos, readingFolder }: { photos: Photo[]; readingFolder: boolean }) {
+  const loading = photos.filter((photo) => photo.status === 'loading').length
+  return (
+    <div role="status" aria-live="polite" className={cn('font-mono text-[11px] text-lab-text/75', !readingFolder && !loading && 'sr-only')}>
+      {readingFolder ? 'Читаем содержимое папки…' : loading ? `Загрузка и поиск эталона: осталось ${loading} фото` : ''}
+    </div>
   )
 }

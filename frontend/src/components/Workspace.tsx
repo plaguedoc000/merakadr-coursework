@@ -10,7 +10,7 @@ export function Shell({ panel, children }: { panel: ReactNode; children: ReactNo
   return (
     <div className="flex min-h-0 flex-1 flex-col lg:grid lg:grid-cols-[88px_minmax(0,1fr)_400px] lg:overflow-hidden">
       {children}
-      <aside className="order-2 flex shrink-0 flex-col gap-4 border-t border-lab-sky/20 bg-[rgb(4_5_15/.62)] px-3 py-2 lg:order-none lg:min-h-0 lg:overflow-y-auto lg:border-t-0 lg:border-l lg:px-[26px] lg:py-5">
+      <aside className="order-2 flex max-h-[38dvh] shrink-0 flex-col gap-4 overflow-y-auto border-t border-lab-sky/20 bg-[rgb(4_5_15/.62)] px-3 py-2 lg:order-none lg:max-h-none lg:min-h-0 lg:border-t-0 lg:border-l lg:px-[26px] lg:py-5">
         {panel}
       </aside>
     </div>

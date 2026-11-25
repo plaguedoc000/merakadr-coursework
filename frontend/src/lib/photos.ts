@@ -11,11 +11,12 @@ const IMAGE_EXT = /\.(jpe?g|png|webp|bmp|heic|heif|tiff?)$/i
 
 export const isImageFile = (file: File) => file.type.startsWith('image/') || IMAGE_EXT.test(file.name)
 
-export function createPhoto(file: File): Photo {
+export function createPhoto(file: File, folderPath = ''): Photo {
   return {
     id: newId('p'),
     serverId: null,
     name: file.name,
+    folderPath,
     url: URL.createObjectURL(file),
     width: 0,
     height: 0,
@@ -76,6 +77,7 @@ export function photoFromServer(image: ApiImage): { photo: Photo; links: AreaLin
     id: newId('p'),
     serverId: image.id,
     name: image.filename,
+    folderPath: image.folder_path ?? '',
     url: image.urls.file,
     width: image.width,
     height: image.height,

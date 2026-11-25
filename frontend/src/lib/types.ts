@@ -19,6 +19,7 @@ export type Photo = {
   id: string
   serverId: string | null // id фото на бэкенде, пока фото загружается — null
   name: string
+  folderPath: string // пустая строка — корень библиотеки
   url: string
   width: number
   height: number

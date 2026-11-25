@@ -3,8 +3,35 @@ import Workspace, { AreaRow, Scan, StageFrame, StageTitle, ToolRail } from '@/co
 import type { Photo } from '@/lib/types'
 import { useMobile } from '@/lib/useMobile'
 import { cn } from '@/lib/utils'
+import { FolderOpen } from 'lucide-react'
+import { folderName } from '@/lib/folders'
 
 type Props = { onPick: () => void }
+
+export function FolderEmptyState({ path, onPick }: Props & { path: string }) {
+  return (
+    <Workspace rail={<ToolRail disabled />}>
+      <StageTitle name={folderName(path) || 'библиотека'} />
+      <StageFrame>
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 overflow-y-auto px-6 py-5 text-center">
+          <FolderOpen className="size-10 shrink-0 text-lab-sky" aria-hidden="true" />
+          <h2 className="max-w-full text-lg text-white [overflow-wrap:anywhere]">{folderName(path) || 'Библиотека фото'}</h2>
+          <p className="max-w-sm text-sm leading-relaxed text-lab-text/75">
+            Здесь пока нет фото. Откройте подпапку в списке или добавьте снимки в текущую папку.
+          </p>
+          <button
+            type="button"
+            onClick={onPick}
+            className="flex min-h-11 shrink-0 items-center bg-lab-red px-5 font-mono text-xs font-semibold tracking-[.1em] text-white shadow-[0_0_24px_rgba(224,30,60,.5)] outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white"
+          >
+            ДОБАВИТЬ ФОТО
+          </button>
+        </div>
+      </StageFrame>
+      <AreaRow value="—" />
+    </Workspace>
+  )
+}
 
 // Название кнопки сайта внутри текста — плашкой, как сама кнопка
 function Key({ red, children }: { red?: boolean; children: ReactNode }) {

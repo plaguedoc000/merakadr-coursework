@@ -32,6 +32,7 @@ export type ApiMeasurement = {
 export type ApiImage = {
   id: string
   filename: string
+  folder_path: string
   width: number
   height: number
   status: 'uploaded' | 'marker_not_found' | 'marker_found' | 'calibrated'
@@ -93,12 +94,16 @@ export const api = {
 
   // Фото одного браузера лежат на сервере в своей группе, см. workspaceId() в photos.ts
   listImages: (group: string) => request<{ images: ApiImage[] }>(`/images?group=${encodeURIComponent(group)}`),
+  listFolders: (group: string) => request<{ folders: string[] }>(`/folders?group=${encodeURIComponent(group)}`),
+  addFolders: (group: string, paths: string[]) =>
+    request<{ folders: string[] }>('/folders', { method: 'POST', body: JSON.stringify({ group, paths }) }),
 
   // Сервер сразу ищет эталон и калибрует масштаб
-  uploadImage: (file: File, group: string) => {
+  uploadImage: (file: File, group: string, folderPath = '') => {
     const form = new FormData()
-    form.append('files', file)
+    form.append('files', file, file.name)
     form.append('group', group)
+    form.append('folder_path', folderPath)
     return request<Upload>('/images', { method: 'POST', body: form })
   },
 
