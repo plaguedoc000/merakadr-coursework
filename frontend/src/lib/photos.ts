@@ -1,7 +1,7 @@
 // Фото хранятся на бэкенде: там ищется эталон и считаются площади. Здесь — состояние во вкладке
 
 import type { ApiImage } from './api'
-import { pointsSig } from './measure'
+import { calibrationSig, pointsSig } from './measure'
 import type { Area, Photo, Pt, Quad } from './types'
 
 let nextId = 1
@@ -32,16 +32,25 @@ export function createPhoto(file: File, folderPath = ''): Photo {
 export const toQuad = (corners: [number, number][]) => corners.map(([x, y]) => ({ x, y })) as Quad
 
 // Эталон и масштаб из ответа бэкенда
-export function scaleFromServer(image: ApiImage): Pick<Photo, 'marker' | 'segment' | 'markerSource' | 'server'> {
+export function scaleFromServer(image: ApiImage): Pick<Photo, 'marker' | 'segment' | 'markerSizeMm' | 'markerSource' | 'server'> {
   const cal = image.calibration
-  if (!cal) return { marker: null, segment: null, markerSource: null, server: null }
+  if (!cal) return { marker: null, segment: null, markerSizeMm: 10, markerSource: null, server: null }
   const marker = toQuad(cal.corners_px)
   const seg = cal.kind === 'segment' && cal.segment_px && cal.segment_mm ? cal.segment_px : null
+  const segment = seg ? { a: { x: seg[0][0], y: seg[0][1] }, b: { x: seg[1][0], y: seg[1][1] }, mm: cal.segment_mm! } : null
+  const markerSizeMm = segment ? 10 : (cal.marker_size_mm ?? 10)
+  const sig = calibrationSig({ marker, segment, markerSizeMm })!
+  const warnMap = new Map<string, { code: string; message: string }>()
+  if (cal.method === 'auto') {
+    for (const w of image.detection?.warnings ?? []) warnMap.set(w.code, w)
+  }
+  for (const w of cal.warnings ?? []) warnMap.set(w.code, w)
   return {
     marker,
-    segment: seg ? { a: { x: seg[0][0], y: seg[0][1] }, b: { x: seg[1][0], y: seg[1][1] }, mm: cal.segment_mm! } : null,
+    segment,
+    markerSizeMm,
     markerSource: cal.method,
-    server: { sig: pointsSig(marker), pxPerMm: cal.px_per_mm, uncertaintyPct: cal.uncertainty_pct, warnings: cal.warnings },
+    server: { sig, pxPerMm: cal.px_per_mm, uncertaintyPct: cal.uncertainty_pct, warnings: [...warnMap.values()] },
   }
 }
 
@@ -51,6 +60,7 @@ export type AreaLink = { areaId: string; serverId: string; sig: string }
 export function photoFromServer(image: ApiImage): { photo: Photo; links: AreaLink[] } {
   const scale = scaleFromServer(image)
   const links: AreaLink[] = []
+  const calSig = scale.server?.sig ?? null
   const areas: Area[] = image.measurements
     .filter((m) => m.shape === 'polygon' && m.points)
     .map((m) => {
@@ -62,9 +72,9 @@ export function photoFromServer(image: ApiImage): { photo: Photo; links: AreaLin
         points,
         closed: true,
         server:
-          scale.marker && m.area_mm2 != null
+          calSig && m.area_mm2 != null
             ? {
-                sig: `${pointsSig(scale.marker)}|${pointsSig(points)}`,
+                sig: `${calSig}|${pointsSig(points)}`,
                 areaMm2: m.area_mm2,
                 perimeterMm: m.perimeter_mm ?? 0,
                 uncertaintyPct: m.uncertainty_pct ?? 0,
@@ -104,6 +114,10 @@ export function workspaceId() {
     return fallbackWorkspace
   }
 }
+
+// Активная библиотека: для вошедшего пользователя — личное пространство (синхронизируется между устройствами),
+// для гостя — локальная сессия браузера
+export const activeWorkspace = (user: { id: string } | null | undefined) => (user ? `user:${user.id}` : workspaceId())
 
 // Загружает картинку. Событие load надёжнее img.decode(): decode может ждать, пока вкладка снова станет видимой
 export function loadImage(url: string) {

@@ -7,7 +7,7 @@
 - Бэкенд: Python 3.13, FastAPI, SQLModel, SQLite. Зависимости через uv: `cd backend && uv add <пакет>` (не pip).
 - Фронтенд: React 19 + TypeScript + Vite, Tailwind CSS v4, shadcn/ui (Radix), иконки lucide-react.
   - Роутинг: react-router v7, импорт из `react-router` (не `react-router-dom`).
-  - Карты: react-leaflet, в компоненте с картой один раз `import '@/lib/leaflet'`. Графики: компонент `chart` из shadcn (recharts).
+  - Графики: компонент `chart` из shadcn (recharts).
 - ИИ: только через `ask_llm()` из `backend/app/llm.py`.
 - Не добавляй библиотеку, если задачу решают уже установленные. Не переходи на другие фреймворки (Next.js, Django, Redux, MUI и т. п.).
 

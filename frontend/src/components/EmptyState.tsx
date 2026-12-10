@@ -1,31 +1,44 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Axis3d, Contrast, FolderOpen, FolderPlus, ImagePlus } from 'lucide-react'
 import Workspace, { AreaRow, Scan, StageFrame, StageTitle, ToolRail } from '@/components/Workspace'
+import { folderName } from '@/lib/folders'
 import type { Photo } from '@/lib/types'
 import { useMobile } from '@/lib/useMobile'
 import { cn } from '@/lib/utils'
-import { FolderOpen } from 'lucide-react'
-import { folderName } from '@/lib/folders'
 
-type Props = { onPick: () => void }
+type Props = { onPick: () => void; onPickFolder?: () => void }
 
-export function FolderEmptyState({ path, onPick }: Props & { path: string }) {
+export function FolderEmptyState({ path, onPick, onPickFolder }: Props & { path: string }) {
   return (
     <Workspace rail={<ToolRail disabled />}>
       <StageTitle name={folderName(path) || 'библиотека'} />
       <StageFrame>
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 overflow-y-auto px-6 py-5 text-center">
           <FolderOpen className="size-10 shrink-0 text-lab-sky" aria-hidden="true" />
-          <h2 className="max-w-full text-lg text-white [overflow-wrap:anywhere]">{folderName(path) || 'Библиотека фото'}</h2>
+          <h2 className="max-w-full text-lg font-semibold text-white [overflow-wrap:anywhere]">{folderName(path) || 'Библиотека фото'}</h2>
           <p className="max-w-sm text-sm leading-relaxed text-lab-text/75">
-            Здесь пока нет фото. Откройте подпапку в списке или добавьте снимки в текущую папку.
+            Здесь пока нет снимков. Откройте подпапку в списке справа или добавьте фото в текущую папку.
           </p>
-          <button
-            type="button"
-            onClick={onPick}
-            className="flex min-h-11 shrink-0 items-center bg-lab-red px-5 font-mono text-xs font-semibold tracking-[.1em] text-white shadow-[0_0_24px_rgba(224,30,60,.5)] outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white"
-          >
-            ДОБАВИТЬ ФОТО
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={onPick}
+              className="flex min-h-11 shrink-0 items-center gap-2 bg-lab-red px-5 font-mono text-xs font-semibold tracking-[.1em] text-white shadow-[0_0_24px_rgba(224,30,60,.5)] outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white"
+            >
+              <ImagePlus className="size-4" aria-hidden="true" />
+              ДОБАВИТЬ ФОТО
+            </button>
+            {onPickFolder && (
+              <button
+                type="button"
+                onClick={onPickFolder}
+                className="flex min-h-11 shrink-0 items-center gap-2 border border-lab-sky/45 bg-lab-blue/10 px-4 font-mono text-xs font-medium tracking-[.08em] text-lab-text outline-none hover:border-lab-sky hover:bg-lab-blue/20 hover:text-white focus-visible:ring-2 focus-visible:ring-lab-blue"
+              >
+                <FolderPlus className="size-4 text-lab-sky" aria-hidden="true" />
+                ПАПКУ
+              </button>
+            )}
+          </div>
         </div>
       </StageFrame>
       <AreaRow value="—" />
@@ -33,12 +46,11 @@ export function FolderEmptyState({ path, onPick }: Props & { path: string }) {
   )
 }
 
-// Название кнопки сайта внутри текста — плашкой, как сама кнопка
 function Key({ red, children }: { red?: boolean; children: ReactNode }) {
   return (
     <span
       className={cn(
-        'border px-[5px] font-mono text-[.82em] tracking-[.06em] whitespace-nowrap text-white',
+        'border px-[5px] font-mono text-[.82em] font-medium tracking-[.06em] whitespace-nowrap text-white',
         red ? 'border-lab-red/60 bg-lab-red/18' : 'border-lab-sky/50 bg-lab-blue/18',
       )}
     >
@@ -50,46 +62,40 @@ function Key({ red, children }: { red?: boolean; children: ReactNode }) {
 const STEPS: { picture: Picture; title: string; text: ReactNode }[] = [
   {
     picture: 'shoot',
-    title: 'Снимите с эталоном',
+    title: 'Загрузите снимок с эталоном',
     text: (
       <>
-        Положите рядом с образцом квадрат 1×1 см, заметный на фоне: например, чёрный на светлом листе. Вместо него можно
-        положить линейку, тогда отметьте её кнопкой <Key>ОТРЕЗОК</Key>. Сфотографируйте их вместе.
+        Квадрат 10×10 мм ищется автоматически — любой другой размер стороны задаётся в <Key>КВАДРАТ</Key>, а масштаб по линейке в <Key>ОТРЕЗОК</Key>.
       </>
     ),
   },
   {
     picture: 'outline',
-    title: 'Обведите образец',
+    title: 'Выделите границу объекта',
     text: (
       <>
-        Эталон программа найдёт сама и посчитает, сколько миллиметров в одном пикселе. Образец обведите щелчками по краю
-        или кнопкой <Key red>АВТО</Key>: щёлкните внутри, контур найдётся сам. С зажатым <Key>SHIFT</Key> щелчки
-        добавляют к обводке новые участки.
+        Нажмите <Key red>АВТО</Key> и щёлкните внутри объекта — контур найдётся сам. Или обведите вручную через <Key red>ОБЛАСТЬ</Key>.
       </>
     ),
   },
   {
     picture: 'area',
-    title: 'Получите площадь',
+    title: 'Оцените площадь и серию',
     text: (
       <>
-        Площадь в мм² появится внизу. Если образцов несколько, <Key>МАСШТАБИРОВАНИЕ</Key> покажет их рядом в одном
-        масштабе, а <Key>СОХРАНИТЬ</Key> выгрузит таблицу для Excel.
+        Внизу появятся площадь (мм² и см²) и погрешность ±%. Через <Key>МАСШТАБИРОВАНИЕ</Key> сопоставьте серию в одном масштабе.
       </>
     ),
   },
 ]
 
 const TIPS = [
-  { icon: '⊥', title: 'Снимать сверху', text: 'камеру желательно держать ровно, параллельно столу' },
-  { icon: '◐', title: 'Контрастный фон', text: 'образец заметно светлее или темнее того, на чём лежит' },
+  { Icon: Axis3d, title: 'Общая плоскость', text: 'эталон и измеряемый объект должны лежать в одной плоскости' },
+  { Icon: Contrast, title: 'Чёткая граница', text: 'край объекта и метка масштаба должны быть хорошо различимы' },
 ]
 
-// Экран «новое фото»: как пользоваться в трёх шагах, советы для точности и выбор файла. Инструменты пока бледные
-export default function EmptyState({ onPick }: Props) {
-  // на компьютере приветствие целиком помещается в рамку без прокрутки: не влезает — всё уменьшается разом.
-  // На телефоне так не делаем — текст стал бы мелким, там его можно прокрутить
+// Экран приветствия: на телефоне кнопки загрузки сразу наверху (в первом экране), на компьютере — компактно без прокрутки
+export default function EmptyState({ onPick, onPickFolder }: Props) {
   const mobile = useMobile()
   const boxRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -98,7 +104,6 @@ export default function EmptyState({ onPick }: Props) {
     const box = boxRef.current
     const content = contentRef.current
     if (!box || !content || mobile) return setFit(1)
-    // offsetWidth/offsetHeight — размер без учёта уменьшения, поэтому пересчёт не зацикливается
     const check = () => setFit(Math.min(1, box.clientHeight / content.offsetHeight, box.clientWidth / content.offsetWidth))
     check()
     const ro = new ResizeObserver(check)
@@ -107,6 +112,36 @@ export default function EmptyState({ onPick }: Props) {
     return () => ro.disconnect()
   }, [mobile])
 
+  const cta = (
+    <div className="flex flex-col items-center gap-2">
+      <div className="flex flex-wrap items-center justify-center gap-2.5">
+        <button
+          type="button"
+          onClick={onPick}
+          className="flex h-[42px] shrink-0 items-center gap-2 bg-lab-red px-[22px] font-mono text-xs font-semibold tracking-[.1em] text-white shadow-[0_0_24px_rgba(224,30,60,.5)] outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white"
+        >
+          <ImagePlus className="size-4" aria-hidden="true" />
+          ВЫБРАТЬ ФАЙЛЫ
+        </button>
+        {onPickFolder && (
+          <button
+            type="button"
+            onClick={onPickFolder}
+            className="flex h-[42px] shrink-0 items-center gap-2 border border-lab-sky/45 bg-lab-blue/10 px-4 font-mono text-xs font-medium tracking-[.08em] text-lab-text outline-none transition-colors hover:border-lab-sky hover:bg-lab-blue/20 hover:text-white focus-visible:ring-2 focus-visible:ring-lab-blue"
+          >
+            <FolderPlus className="size-4 text-lab-sky" aria-hidden="true" />
+            ВЫБРАТЬ ПАПКУ
+          </button>
+        )}
+      </div>
+      {!mobile && (
+        <p className="text-[11.5px] text-lab-text/55">
+          или перетащите фото / папку в окно · вставка из буфера <span className="text-lab-text/75">Ctrl+V</span>
+        </p>
+      )}
+    </div>
+  )
+
   return (
     <Workspace rail={<ToolRail disabled />}>
       <StageTitle name="новое фото" />
@@ -114,17 +149,24 @@ export default function EmptyState({ onPick }: Props) {
         <div ref={boxRef} className="absolute inset-0 overflow-y-auto lg:flex lg:items-center lg:justify-center lg:overflow-hidden">
           <div
             ref={contentRef}
-            className="flex min-h-full flex-col items-center justify-center gap-4 px-4 py-6 lg:min-h-0 lg:w-full lg:max-w-[870px] lg:shrink-0 lg:gap-[18px] lg:px-7 lg:py-5"
+            className="flex min-h-full flex-col items-center justify-center gap-4 px-4 py-5 lg:min-h-0 lg:w-full lg:max-w-[870px] lg:shrink-0 lg:gap-[18px] lg:px-7 lg:py-5"
             style={fit < 1 ? { transform: `scale(${fit})` } : undefined}
           >
-            <h2 className="text-center text-xl text-white lg:text-[25px]">Площадь образца по фото</h2>
+            <div className="text-center">
+              <h2 className="text-xl font-semibold text-white lg:text-[24px]">Фотопланиметрия и сравнение в едином масштабе</h2>
+              <p className="mt-1 text-xs text-lab-text/65 lg:text-[13px]">
+                Измерение площади объектов по фото с масштабным эталоном
+              </p>
+            </div>
+
+            {mobile && cta}
 
             <ol className="grid w-full max-w-[814px] gap-3.5 lg:grid-cols-3">
               {STEPS.map((step, n) => (
                 <li key={step.title} className="flex flex-col gap-2.5 border border-[#3549A6] bg-[#0A0D22] p-3.5 shadow-[0_0_22px_rgba(53,73,166,.28)]">
-                  <div className="flex items-center gap-2.5">
-                    <span className="flex size-[26px] shrink-0 items-center justify-center bg-lab-blue text-[13px] text-white">{n + 1}</span>
-                    <span className="text-[14.5px] tracking-[.06em] uppercase">{step.title}</span>
+                  <div className="flex items-center gap-2.5 lg:min-h-[42px]">
+                    <span className="flex size-[26px] shrink-0 items-center justify-center bg-lab-blue text-[13px] font-semibold text-white">{n + 1}</span>
+                    <span className="text-[13.5px] leading-snug font-semibold tracking-[.05em] text-white uppercase">{step.title}</span>
                   </div>
                   <div className="flex justify-center border border-lab-sky/20 bg-[#070918] py-1">
                     <StepPicture kind={step.picture} />
@@ -135,30 +177,24 @@ export default function EmptyState({ onPick }: Props) {
             </ol>
 
             <div className="w-full max-w-[814px] border border-lab-sky/30 bg-[#0A0D22]/70 px-3.5 py-2.5">
-              <div className="mb-2 font-mono text-[10px] tracking-[.16em] text-lab-text/55 uppercase">Для большей точности рекомендуем</div>
+              <div className="mb-2 font-mono text-[10px] font-medium tracking-[.16em] text-lab-text/60 uppercase">Для большей точности рекомендуем</div>
               <div className="grid gap-3 sm:grid-cols-2">
-                {TIPS.map((tip) => (
-                  <div key={tip.title} className="flex gap-2">
-                    <span className="flex size-[22px] shrink-0 items-center justify-center border border-lab-blue text-xs text-[#7d93ff]" aria-hidden="true">
-                      {tip.icon}
+                {TIPS.map(({ Icon, title, text }) => (
+                  <div key={title} className="flex items-start gap-2.5">
+                    <span className="flex size-[24px] shrink-0 items-center justify-center border border-lab-blue/80 bg-lab-blue/10 text-lab-sky" aria-hidden="true">
+                      <Icon className="size-3.5" />
                     </span>
                     <span className="text-xs leading-[1.35]">
-                      <span className="text-white">{tip.title}</span>
+                      <span className="font-medium text-white">{title}</span>
                       <br />
-                      <span className="text-lab-text/60">{tip.text}</span>
+                      <span className="text-lab-text/65">{text}</span>
                     </span>
                   </div>
                 ))}
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={onPick}
-              className="flex h-[42px] shrink-0 items-center bg-lab-red px-[22px] font-mono text-xs font-semibold tracking-[.1em] text-white shadow-[0_0_24px_rgba(224,30,60,.5)] outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white"
-            >
-              ВЫБРАТЬ ФАЙЛ
-            </button>
+            {!mobile && cta}
           </div>
         </div>
       </StageFrame>
@@ -169,7 +205,6 @@ export default function EmptyState({ onPick }: Props) {
 
 type Picture = 'shoot' | 'outline' | 'area'
 
-// Контур образца на схеме; квадрат-эталон 12×12 — это «1 см»
 const BLOB = 'M78 36 C 98 26, 128 34, 132 54 C 136 74, 112 88, 94 84 C 74 80, 60 66, 64 52 C 66 44, 70 39, 78 36 Z'
 const FRAME = [
   [17.5, 65.5],
@@ -185,7 +220,6 @@ const CLICKS = [
   [64, 52],
 ]
 
-// Схема к шагу: лист с образцом и эталоном. 1 — снимок сверху, 2 — найденный эталон и обводка, 3 — клетки 1×1 см и площадь
 function StepPicture({ kind }: { kind: Picture }) {
   const id = useId()
   return (
@@ -243,16 +277,18 @@ function StepPicture({ kind }: { kind: Picture }) {
   )
 }
 
-// Фото загружается: сервер ищет эталон, по фото бежит красная полоса
 export function LoadingState({ photo }: { photo: Photo }) {
   return (
     <Workspace rail={<ToolRail disabled />}>
       <StageTitle name={photo.name} />
       <StageFrame>
-        <div className="absolute inset-x-6 inset-y-[30px] flex items-center justify-center">
+        <div className="absolute inset-x-6 inset-y-[30px] flex flex-col items-center justify-center gap-3">
           <div className="relative max-h-full max-w-full shadow-[0_20px_60px_rgba(0,0,0,.6)]">
-            <img src={photo.url} alt={photo.name} className="block max-h-[calc(62svh-60px)] max-w-full object-contain lg:max-h-[calc(100svh-260px)]" />
+            <img src={photo.url} alt={photo.name} className="block max-h-[calc(62svh-96px)] max-w-full object-contain lg:max-h-[calc(100svh-300px)]" />
             <Scan />
+          </div>
+          <div className="border border-lab-sky/35 bg-lab-bg/90 px-3 py-1.5 font-mono text-xs text-lab-text/85">
+            Загрузка и поиск эталона…
           </div>
         </div>
       </StageFrame>

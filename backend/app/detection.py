@@ -51,9 +51,11 @@ def _restore_corner(poly: np.ndarray) -> np.ndarray | None:
     from itertools import combinations
 
     n = len(poly)
+    poly_area = polygon_area(poly)
     best, best_dev = None, 25.0  # углы — не дальше 25° от прямого
+    edges = [(poly[i], poly[(i + 1) % n] - poly[i]) for i in range(n)]
     for keep in combinations(range(n), 4):
-        lines = [(poly[i], poly[(i + 1) % n] - poly[i]) for i in keep]
+        lines = [edges[i] for i in keep]
         quad = []
         for k in range(4):
             (p, d), (q, e) = lines[k - 1], lines[k]
@@ -65,13 +67,23 @@ def _restore_corner(poly: np.ndarray) -> np.ndarray | None:
         if len(quad) < 4:
             continue
         quad = np.array(quad)
-        qc = quad.astype(np.float32).reshape(-1, 1, 2)
-        if not cv2.isContourConvex(qc):
+        # Быстрая проверка выпуклости и ориентации четырёхугольника через векторные произведения сторон
+        e_vec = np.roll(quad, -1, axis=0) - quad
+        cross = e_vec[:, 0] * np.roll(e_vec[:, 1], -1) - e_vec[:, 1] * np.roll(e_vec[:, 0], -1)
+        if not (np.all(cross > 0) or np.all(cross < 0)):
             continue
-        # весь контур внутри (с запасом в 1,5 пикс.) и достроенный угол не улетел далеко
-        if any(cv2.pointPolygonTest(qc, (float(x), float(y)), True) < -1.5 for x, y in poly):
+        qa = polygon_area(quad)
+        if qa > 1.6 * poly_area:
             continue
-        if polygon_area(quad) > 1.6 * polygon_area(poly):
+        # Весь контур внутри (с запасом в 1,5 пикс.) — векторная проверка расстояний до 4 сторон
+        sign = 1.0 if cross[0] > 0 else -1.0
+        elen = np.hypot(e_vec[:, 0], e_vec[:, 1])
+        if np.any(elen < 1e-9):
+            continue
+        # Signed distance каждой вершины poly (n, 1, 2) к каждому ребру (1, 4, 2)
+        rel = poly[:, None, :] - quad[None, :, :]
+        sd = sign * (e_vec[None, :, 0] * rel[:, :, 1] - e_vec[None, :, 1] * rel[:, :, 0]) / elen[None, :]
+        if float(sd.min()) < -1.5:
             continue
         dev = float(np.max(np.abs(quad_angles(order_corners(quad)) - 90)))
         if dev < best_dev:
@@ -79,22 +91,71 @@ def _restore_corner(poly: np.ndarray) -> np.ndarray | None:
     return best
 
 
-def _approx_quad(contour: np.ndarray) -> tuple[np.ndarray, bool] | None:
+def _approx_quad(contour: np.ndarray, area: float | None = None) -> tuple[np.ndarray, bool] | None:
     """Четырёхугольник по контуру. Второе значение — угол был достроен (засвечен или закрыт)."""
-    peri = cv2.arcLength(contour, True)
+    hull = cv2.convexHull(contour)
+    hull_a = cv2.contourArea(hull)
+    if hull_a <= 0:
+        return None
+    if area is not None and area / hull_a < 0.65:
+        return None  # слишком изрезанное пятно не может быть квадратным эталоном
+    (_, (rw, rh), _) = cv2.minAreaRect(hull)
+    if rw <= 0 or rh <= 0 or min(rw, rh) < 0.22 * max(rw, rh):
+        return None
     # сначала мелкий допуск по выпуклой оболочке: выемка от блика становится одной короткой стороной
     # на месте угла, а не прячется в «кривой» квадрат
-    hull = cv2.convexHull(contour)
     ap = cv2.approxPolyDP(hull, 0.025 * cv2.arcLength(hull, True), True).reshape(-1, 2).astype(np.float64)
     if len(ap) in (5, 6):
         q = _restore_corner(ap)
         if q is not None:
             return q, True
+    peri = cv2.arcLength(contour, True)
     for eps in (0.04, 0.025, 0.06, 0.08):
         ap = cv2.approxPolyDP(contour, eps * peri, True)
         if len(ap) == 4 and cv2.isContourConvex(ap):
             return ap.reshape(4, 2).astype(np.float64), False
     return None
+
+
+def _quick_contrast_ok(gray: np.ndarray, quad: np.ndarray) -> bool:
+    """Сверхбыстрая прикидка контраста (5 точек внутри против 8 снаружи) до выделения масок _region_stats."""
+    h, w = gray.shape
+    w1, h1 = w - 1, h - 1
+    x0, y0 = float(quad[0, 0]), float(quad[0, 1])
+    x1, y1 = float(quad[1, 0]), float(quad[1, 1])
+    x2, y2 = float(quad[2, 0]), float(quad[2, 1])
+    x3, y3 = float(quad[3, 0]), float(quad[3, 1])
+    cx = 0.25 * (x0 + x1 + x2 + x3)
+    cy = 0.25 * (y0 + y1 + y2 + y3)
+
+    def at(x: float, y: float) -> int:
+        ix = 0 if x < 0 else (w1 if x > w1 else int(x + 0.5))
+        iy = 0 if y < 0 else (h1 if y > h1 else int(y + 0.5))
+        return int(gray[iy, ix])
+
+    vin = sorted((
+        at(cx, cy),
+        at(0.5 * (cx + x0), 0.5 * (cy + y0)),
+        at(0.5 * (cx + x1), 0.5 * (cy + y1)),
+        at(0.5 * (cx + x2), 0.5 * (cy + y2)),
+        at(0.5 * (cx + x3), 0.5 * (cy + y3)),
+    ))
+    mx0, my0 = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+    mx1, my1 = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+    mx2, my2 = 0.5 * (x2 + x3), 0.5 * (y2 + y3)
+    mx3, my3 = 0.5 * (x3 + x0), 0.5 * (y3 + y0)
+    vout = sorted((
+        at(cx + 1.4 * (x0 - cx), cy + 1.4 * (y0 - cy)),
+        at(cx + 1.4 * (x1 - cx), cy + 1.4 * (y1 - cy)),
+        at(cx + 1.4 * (x2 - cx), cy + 1.4 * (y2 - cy)),
+        at(cx + 1.4 * (x3 - cx), cy + 1.4 * (y3 - cy)),
+        at(cx + 1.4 * (mx0 - cx), cy + 1.4 * (my0 - cy)),
+        at(cx + 1.4 * (mx1 - cx), cy + 1.4 * (my1 - cy)),
+        at(cx + 1.4 * (mx2 - cx), cy + 1.4 * (my2 - cy)),
+        at(cx + 1.4 * (mx3 - cx), cy + 1.4 * (my3 - cy)),
+    ))
+    # Большой запас относительно порога contrast >= 25 (отсекает только заведомо плоский фон вроде клеток коврика)
+    return 0.5 * (vout[3] + vout[4]) - vin[2] >= 10.0
 
 
 def _region_stats(gray: np.ndarray, quad: np.ndarray, side: float) -> tuple[float, float, float, float]:
@@ -116,20 +177,32 @@ def _region_stats(gray: np.ndarray, quad: np.ndarray, side: float) -> tuple[floa
     cv2.fillConvexPoly(m_in, scaled(0.75), 255)
     m_out = np.zeros(roi.shape, np.uint8)
     cv2.fillConvexPoly(m_out, scaled(1.6), 255)
-    m_gap = np.zeros(roi.shape, np.uint8)
-    cv2.fillConvexPoly(m_gap, scaled(1.2), 255)
-    m_out = cv2.subtract(m_out, m_gap)
-    if cv2.countNonZero(m_in) < 4 or cv2.countNonZero(m_out) < 4:
+    cv2.fillConvexPoly(m_out, scaled(1.2), 0)
+    v_in = roi[m_in > 0]
+    v_out = roi[m_out > 0]
+    if v_in.size < 4 or v_out.size < 4:
         return 0.0, 0.0, 0.0, 0.0
     # уровни — медианы, разброс — по межквартильному размаху: блик в углу или пылинка их не раздувают
-    def robust(mask):
-        v = roi[mask > 0]
-        q25, q50, q75 = np.percentile(v, (25, 50, 75))
-        return float(q50), float(q75 - q25) / 1.349
-
-    mi, si = robust(m_in)
-    mo, so = robust(m_out)
+    q25, q50, q75 = np.percentile(v_in, (25, 50, 75))
+    mi, si = float(q50), float(q75 - q25) / 1.349
+    q25, q50, q75 = np.percentile(v_out, (25, 50, 75))
+    mo, so = float(q50), float(q75 - q25) / 1.349
     return mi, si, mo, so
+
+
+def _adaptive_thresh_inv(blur: np.ndarray, bs: int, cst: int) -> np.ndarray:
+    """Быстрый эквивалент adaptiveThreshold(ADAPTIVE_THRESH_GAUSSIAN_C, THRESH_BINARY_INV):
+    при больших окнах гауссово сглаживание считается на уменьшенной копии (в 10–20 раз быстрее)."""
+    h, w = blur.shape
+    if bs < 61 or min(h, w) < 120:
+        return cv2.adaptiveThreshold(blur, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, bs, cst)
+    sigma = 0.3 * ((bs - 1) * 0.5 - 1.0) + 0.8
+    ds = 0.25 if sigma < 30.0 else 0.125
+    sw, sh = max(8, int(round(w * ds))), max(8, int(round(h * ds)))
+    small = cv2.resize(blur, (sw, sh), interpolation=cv2.INTER_AREA)
+    bg = cv2.GaussianBlur(small, (0, 0), sigma * ds)
+    bg_full = cv2.resize(bg, (w, h), interpolation=cv2.INTER_LINEAR)
+    return np.where(blur.astype(np.int16) < bg_full.astype(np.int16) - cst, np.uint8(255), np.uint8(0))
 
 
 MAX_MARKER_RATIO = 1 / 3
@@ -162,22 +235,25 @@ def _find_candidates(gray_small: np.ndarray, dark: bool, chroma_small: np.ndarra
         _, otsu = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
         masks.append(otsu)
         for bs, cst in ((_odd(max(15, m // 8)), 8), (_odd(max(31, m // 3)), 8)):
-            masks.append(cv2.adaptiveThreshold(blur, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, bs, cst))
+            masks.append(_adaptive_thresh_inv(blur, bs, cst))
 
     min_area = max(80.0, 0.00003 * h * w)
     max_area = 0.2 * h * w
     out = []
+    k3 = np.ones((3, 3), np.uint8)
     for mk in masks:
-        mk = cv2.morphologyEx(mk, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        mk = cv2.morphologyEx(mk, cv2.MORPH_OPEN, k3)
         contours, _ = cv2.findContours(mk, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
         for cnt in contours:
             a = cv2.contourArea(cnt)
             if a < min_area or a > max_area:
                 continue
-            found = _approx_quad(cnt)
+            found = _approx_quad(cnt, a)
             if found is None:
                 continue
             q, restored = found
+            if not _quick_contrast_ok(g, q):
+                continue
             q = order_corners(q)
             qa = polygon_area(q)
             # у достроенного угла контур меньше четырёхугольника: часть эталона засвечена
@@ -279,23 +355,36 @@ CLEAN_MIN = 0.2  # чистых профилей должно остаться �
 
 def refine_corners(gray_full: np.ndarray, quad: np.ndarray, dark: bool = True) -> tuple[np.ndarray, float, bool]:
     """Уточнение углов до долей пикселя. Возвращает (углы, оценка ошибки в пикс., удалось ли)."""
-    g = LINEAR[gray_full] if gray_full.dtype == np.uint8 else gray_full.astype(np.float32)
+    side = math.sqrt(polygon_area(quad))
+    if side < 3:
+        return quad, 1.0, False
+    # Линеаризуем и сглаживаем только локальное окно вокруг эталона (в сотни раз быстрее на 8 Мп)
+    H_full, W_full = gray_full.shape
+    pad = int(side * 0.85) + 20
+    rx0 = max(int(math.floor(float(quad[:, 0].min()))) - pad, 0)
+    ry0 = max(int(math.floor(float(quad[:, 1].min()))) - pad, 0)
+    rx1 = min(int(math.ceil(float(quad[:, 0].max()))) + pad + 1, W_full)
+    ry1 = min(int(math.ceil(float(quad[:, 1].max()))) + pad + 1, H_full)
+    roi = gray_full[ry0:ry1, rx0:rx1]
+    off = np.array([rx0, ry0], dtype=np.float64)
+    q_loc = quad - off
+
+    g = LINEAR[roi] if roi.dtype == np.uint8 else roi.astype(np.float32)
     if not dark:
         g = 255.0 - g
-    side = math.sqrt(polygon_area(quad))
-    mi, mo = _levels(g, quad, side)
+    mi, mo = _levels(g, q_loc, side)
     if mo - mi < 6:
         return quad, 1.0, False
     thr = (mi + mo) / 2.0
     gs = cv2.GaussianBlur(g, (0, 0), 0.8)
-    center = quad.mean(axis=0)
+    center = q_loc.mean(axis=0)
     r = float(np.clip(0.15 * side, 2.0, 10.0))
     offs = np.arange(-r, r + 1e-9, 0.25)
 
     lines = []
     residuals = []
     for i in range(4):
-        p0, p1 = quad[i], quad[(i + 1) % 4]
+        p0, p1 = q_loc[i], q_loc[(i + 1) % 4]
         d = p1 - p0
         length = float(np.hypot(*d))
         if length < 3:
@@ -354,9 +443,9 @@ def refine_corners(gray_full: np.ndarray, quad: np.ndarray, dark: bool = True) -
     new = []
     for i in range(4):
         p = _line_intersection(lines[i - 1], lines[i])
-        if p is None or np.hypot(*(p - quad[i])) > max(3.0, 0.15 * side):
+        if p is None or np.hypot(*(p - q_loc[i])) > max(3.0, 0.15 * side):
             return quad, 1.0, False
-        new.append(p)
+        new.append(p + off)
     new = np.array(new)
     allres = np.concatenate(residuals)
     sigma = float(max(np.sqrt(np.mean(allres**2)), config.MIN_AUTO_CORNER_SIGMA_PX))
@@ -372,11 +461,14 @@ def _squares_on_sheet(gray: np.ndarray, cands: list[dict], scale: float) -> list
     views = sheet_views(gray)
     out = []
     for c in cands:
-        q = c["quad"] / scale
+        q = (c["quad"] + 0.5) / scale - 0.5 if scale < 1 else c["quad"]
         for contour, H in views:
             if cv2.pointPolygonTest(contour.astype(np.float32).reshape(-1, 1, 2), tuple(map(float, q.mean(axis=0))), False) < 0:
                 continue
-            top = order_corners(apply_transform(H, q))
+            try:
+                top = order_corners(apply_transform(H, q))
+            except Exception:
+                continue
             sides = quad_sides(top)
             if sides.min() / sides.max() >= 0.85 and float(np.max(np.abs(quad_angles(top) - 90))) <= 10:
                 out.append(c)
@@ -436,12 +528,21 @@ def detect_marker(bgr: np.ndarray, polarity: str = "any", max_candidates: int | 
     max_candidates = max_candidates or config.DETECT_MAX_CANDIDATES
     gray = to_gray(bgr)
     H, W = gray.shape
+    if H < 16 or W < 16:
+        return {
+            "found": False,
+            "best": None,
+            "candidates": [],
+            "image_size": [W, H],
+            "warnings": [{"code": "MARKER_NOT_FOUND", "message": "Изображение слишком маленькое для поиска эталона."}],
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+        }
     scale = min(1.0, config.DETECT_MAX_SIDE / max(H, W))
     small = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else gray
     chroma = None
     if bgr.ndim == 3:
         col = cv2.resize(bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else bgr
-        chroma = cv2.subtract(col.max(axis=2), col.min(axis=2))
+        chroma = _chroma(col)
 
     cands = []
     for pol in POLARITIES.get(polarity, POLARITIES["any"]):
@@ -464,12 +565,20 @@ def detect_marker(bgr: np.ndarray, polarity: str = "any", max_candidates: int | 
 
     results = []
     for c in cands:
-        q_full = c["quad"] / scale
+        q_full = (c["quad"] + 0.5) / scale - 0.5 if scale < 1 else c["quad"]
         if c["polarity"] == "color":
             channel, dark = _color_channel(bgr, q_full)
             corners, sigma, refined = refine_corners(channel, q_full, dark=dark)
+            if refined and c.get("restored"):
+                c2, s2, r2 = refine_corners(channel, corners, dark=dark)
+                if r2:
+                    corners, sigma = c2, s2
         else:
             corners, sigma, refined = refine_corners(gray, q_full, dark=c["dark"])
+            if refined and c.get("restored"):
+                c2, s2, r2 = refine_corners(gray, corners, dark=c["dark"])
+                if r2:
+                    corners, sigma = c2, s2
         if c.get("restored"):
             sigma = max(sigma, 1.0)  # угол достроен по продолжению сторон — он заведомо менее точен
         corners = order_corners(corners)

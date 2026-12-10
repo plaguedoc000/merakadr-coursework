@@ -40,6 +40,21 @@ def upload(name, data, **form):
     return r.json()["images"][0]
 
 
+def test_upload_detects_marker_on_every_photo_by_default():
+    img, _, _ = scene(6.0)
+    data = jpeg_bytes(img)
+    response = client.post("/api/images", files=[
+        ("files", ("first.jpg", data, "image/jpeg")),
+        ("files", ("second.jpg", data, "image/jpeg")),
+    ])
+    assert response.status_code == 200
+    photos = response.json()["images"]
+    assert len(photos) == 2
+    for photo in photos:
+        assert photo["detection"]["found"]
+        assert photo["calibration"]["method"] == "auto"
+
+
 def test_full_flow_two_scales_same_object():
     a_img, _, a_obj = scene(6.0)
     b_img, _, b_obj = scene(12.0, size=(2000, 1500))
@@ -115,6 +130,34 @@ def test_manual_calibration_marker_size_and_preview():
     client.post(f"/api/images/{v['id']}/measurements", json={"points": obj.tolist()})
     r = client.put(f"/api/images/{v['id']}/calibration", json={"marker_size_mm": 20})
     assert r.json()["measurements"][0]["area_mm2"] == pytest.approx(4800, rel=1e-4)
+    # Произвольный дробный и крупный размер стороны квадрата
+    r = client.put(f"/api/images/{v['id']}/calibration", json={"marker_size_mm": 15.5})
+    assert r.status_code == 200
+    assert r.json()["calibration"]["marker_size_mm"] == pytest.approx(15.5)
+    assert r.json()["measurements"][0]["area_mm2"] == pytest.approx(1200 * (1.55 ** 2), rel=1e-4)
+    r = client.put(f"/api/images/{v['id']}/calibration", json={"marker_size_mm": 2500})
+    assert r.status_code == 200
+    assert r.json()["calibration"]["marker_size_mm"] == pytest.approx(2500)
+    assert r.json()["measurements"][0]["area_mm2"] == pytest.approx(1200 * (250 ** 2), rel=1e-4)
+    # Вне допустимого диапазона (> 10 000 мм) — понятная ошибка 422
+    r = client.put(f"/api/images/{v['id']}/calibration", json={"marker_size_mm": 15000})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "BAD_MARKER_SIZE"
+
+
+def test_changing_marker_size_preserves_auto_detection_accuracy():
+    img, _, obj = scene(6.0)
+    v = upload("auto_resize.jpg", jpeg_bytes(img))
+    assert v["calibration"]["method"] == "auto"
+    sigma_before = v["calibration"]["sigma_px"]
+    client.post(f"/api/images/{v['id']}/measurements", json={"points": obj.tolist()})
+    # Смена только стороны квадрата сохраняет method=auto и субпиксельную точность углов
+    r = client.put(f"/api/images/{v['id']}/calibration", json={"marker_size_mm": 27.5})
+    assert r.status_code == 200
+    cal = r.json()["calibration"]
+    assert cal["method"] == "auto"
+    assert cal["sigma_px"] == pytest.approx(sigma_before)
+    assert cal["marker_size_mm"] == pytest.approx(27.5)
+    assert r.json()["measurements"][0]["area_mm2"] == pytest.approx(1200 * (2.75 ** 2), rel=0.02)
 
 
 def test_measurement_edit_and_delete():

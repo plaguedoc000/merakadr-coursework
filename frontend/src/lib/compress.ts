@@ -13,10 +13,13 @@ function exifSegment(bytes: Uint8Array): Uint8Array | null {
   if (view.byteLength < 4 || view.getUint16(0) !== 0xffd8) return null
   let pos = 2
   while (pos + 4 <= view.byteLength && bytes[pos] === 0xff) {
+    while (pos + 1 < view.byteLength && bytes[pos + 1] === 0xff) pos++
+    if (pos + 4 > view.byteLength) break
     const marker = bytes[pos + 1]
     if (marker === 0xda || marker === 0xd9) break
     const len = view.getUint16(pos + 2)
-    if (marker === 0xe1 && String.fromCharCode(...bytes.subarray(pos + 4, pos + 10)) === 'Exif\0\0') {
+    if (len < 2 || pos + 2 + len > view.byteLength) break
+    if (marker === 0xe1 && len >= 8 && String.fromCharCode(...bytes.subarray(pos + 4, pos + 10)) === 'Exif\0\0') {
       const seg = bytes.slice(pos, pos + 2 + len)
       try {
         const v = new DataView(seg.buffer)
@@ -41,7 +44,10 @@ function exifSegment(bytes: Uint8Array): Uint8Array | null {
 // EXIF вставляем сразу после SOI и JFIF-заголовка
 function withExif(jpeg: Uint8Array, exif: Uint8Array): Uint8Array<ArrayBuffer> {
   let at = 2
-  if (jpeg[2] === 0xff && jpeg[3] === 0xe0) at = 4 + ((jpeg[4] << 8) | jpeg[5])
+  if (jpeg.length >= 6 && jpeg[2] === 0xff && jpeg[3] === 0xe0) {
+    const next = 4 + ((jpeg[4] << 8) | jpeg[5])
+    if (next <= jpeg.length) at = next
+  }
   const out = new Uint8Array(jpeg.length + exif.length)
   out.set(jpeg.subarray(0, at))
   out.set(exif, at)

@@ -55,9 +55,8 @@ uvicorn app.main:app --reload --port 8000
 ### Типичный сценарий
 
 ```
-1. POST /api/images                 загрузить фото → эталон найдётся и откалибруется сам
-2. (если эталон не найден или не тот)
-   PUT  /api/images/{id}/calibration    {"corners": [[x,y],[x,y],[x,y],[x,y]]}
+1. POST /api/images                 загрузить фото и автоматически найти эталон на каждом снимке
+2. PUT  /api/images/{id}/calibration    при необходимости задать углы вручную: {"corners": [[x,y],[x,y],[x,y],[x,y]]}
 3. POST /api/images/{id}/measurements   {"points": [[x,y], ...], "label": "Образец 1"}
 4. POST /api/compare                    {"image_ids": ["id1","id2"]}  → ссылки на картинки в одном масштабе
 5. GET  /api/export.csv                 таблица для Excel
@@ -68,11 +67,12 @@ uvicorn app.main:app --reload --port 8000
 | Метод | Адрес | Что делает |
 |---|---|---|
 | GET | `/api/health` | проверка, что сервер жив |
-| POST | `/api/images` | загрузить фото (multipart, поле `files`, можно несколько). Поля формы: `detect` (true), `marker_size_mm`, `group`, `folder_path` (путь внутри библиотеки, по умолчанию корень) |
+| POST | `/api/images` | загрузить фото (multipart, поле `files`, можно несколько). Поля формы: `detect` (по умолчанию true), `marker_size_mm`, `group`, `folder_path` (путь внутри библиотеки, по умолчанию корень) |
 | GET | `/api/images?group=` | список фото со статусом, калибровкой и измерениями |
 | GET | `/api/groups` | список групп (серий) |
 | GET | `/api/folders?group=...` | дерево папок библиотеки как список относительных путей, включая пустые |
 | POST | `/api/folders` | добавить пути с родителями: JSON `{ "group": "...", "paths": ["Серия/Образец"] }` |
+| DELETE | `/api/folders?group=...&path=...` | удалить указанную папку, её подпапки, снимки и измерения в этой библиотеке |
 | GET | `/api/images/{id}` | одно фото |
 | PATCH | `/api/images/{id}` | `{"group": "Эксперимент 1", "note": "...", "filename": "..."}` |
 | DELETE | `/api/images/{id}` | удалить фото |

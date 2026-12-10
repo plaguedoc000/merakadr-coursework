@@ -108,10 +108,19 @@ def _reference(M: np.ndarray, cal: dict) -> tuple[np.ndarray, bool]:
     return apply_transform(M, np.array(cal["corners_px"])), True
 
 
+def _fmt_size_mm(x: float) -> str:
+    r = round(float(x), 2)
+    if abs(r - round(r)) < 1e-9:
+        return f"{int(round(r)):,}".replace(",", " ")
+    if abs(r * 10 - round(r * 10)) < 1e-9:
+        return fmt_num(r, 1)
+    return fmt_num(r, 2)
+
+
 def _reference_label(cal: dict) -> str:
     if cal.get("kind") == "segment":
-        return f"эталон-отрезок {fmt_num(cal['segment_mm'], 1)} мм"
-    return f"эталон {fmt_num(cal['marker_size_mm'], 1)} мм"
+        return f"эталон-отрезок {_fmt_size_mm(cal['segment_mm'])} мм"
+    return f"эталон {_fmt_size_mm(cal['marker_size_mm'])} мм"
 
 
 def fmt_num(x: float, digits: int = 1) -> str:

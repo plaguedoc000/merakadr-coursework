@@ -11,9 +11,9 @@
     --font-sans: 'SF Pro Text', -apple-system, BlinkMacSystemFont, system-ui, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
     --font-display: var(--font-sans);
     --font-mono: var(--font-sans);
-    /* «medium» и «semibold» тоже Regular 400; жирным остаётся только название в логотипе */
-    --font-weight-medium: 400;
-    --font-weight-semibold: 400;
+    /* Чёткая иерархия начертаний для акцентов, кнопок и итоговых цифр */
+    --font-weight-medium: 500;
+    --font-weight-semibold: 600;
     /* «Лаборатория»: navy, crimson, sky blue */
     --color-lab-bg: #04050f;
     --color-lab-blue: #5170ff;
@@ -150,7 +150,28 @@
     }
 }
 
-html { color-scheme: dark; }
+html {
+    color-scheme: dark;
+    scrollbar-color: rgba(100, 149, 237, 0.32) transparent;
+    scrollbar-width: thin;
+}
+
+*::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+    background: rgba(100, 149, 237, 0.28);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+    background: rgba(100, 149, 237, 0.5);
+}
 
 /* Фон «Лаборатории»: сетка 32 px и сине-красное свечение по краям */
 @utility lab-bg {

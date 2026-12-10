@@ -28,6 +28,8 @@ export type Photo = {
   // по нему считаются площади, а на фото рисуется сам отрезок
   marker: Quad | null
   segment: Segment | null
+  // Сторона квадратного эталона в мм (по умолчанию 10 мм; для отрезка длина хранится в segment.mm)
+  markerSizeMm?: number
   markerSource: 'auto' | 'manual' | null
   server: ServerScale | null
   areas: Area[]

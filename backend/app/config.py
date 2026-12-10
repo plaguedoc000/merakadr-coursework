@@ -71,9 +71,8 @@ CACHE_IMAGES = max(1, _env_int("ONESCALE_CACHE_IMAGES", 6))
 # Приведение к масштабу: ограничение размера выходной картинки
 MAX_OUTPUT_SIDE = _env_int("ONESCALE_MAX_OUTPUT_SIDE", 8000)
 
-# Вход через Флида ID: Client ID проекта «Акулы хакатонов». Это не секрет — браузер всё равно его видит.
-# Client Secret сайту не нужен и в код не попадает. Другой проект — FLIDA_CLIENT_ID в .env
-FLIDA_CLIENT_ID = os.environ.get("FLIDA_CLIENT_ID", "").strip() or "01a14946-555d-7956-92be-2cb721e15313"
+# Вход через Флида ID (опционально): задайте FLIDA_CLIENT_ID в .env для своего приложения в консоли Флиды.
+FLIDA_CLIENT_ID = os.environ.get("FLIDA_CLIENT_ID", "").strip()
 FLIDA_USERINFO_URL = "https://id.flida.ru/api/oidc/userinfo"
 SESSION_DAYS = _env_int("ONESCALE_SESSION_DAYS", 30)
 

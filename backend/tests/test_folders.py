@@ -63,6 +63,43 @@ def test_folders_are_scoped_to_browser_workspace(library):
     assert client.get("/api/folders", params={"group": "third"}).json()["folders"] == []
 
 
+def test_delete_folder_removes_subtree_only_in_selected_library(library):
+    client, store = library
+    client.post("/api/folders", json={"group": "library", "paths": ["Серия/День 1/Пустая"]})
+    removed = [upload(client, path).json()["images"][0]["id"] for path in ("Серия/День 1", "Серия/День 1/Кадры")]
+    kept = [
+        upload(client, "Серия/День 10").json()["images"][0]["id"],
+        upload(client, "Серия/День 1", group="other").json()["images"][0]["id"],
+    ]
+    params = {"group": "library", "path": "Серия/День 1"}
+    response = client.delete("/api/folders", params=params)
+    assert response.status_code == 200
+    assert set(response.json()["deleted_images"]) == set(removed)
+    assert client.delete("/api/folders", params=params).json()["deleted_images"] == []
+    restarted = Store(store.root)
+    assert {item["id"] for item in restarted.list()} == set(kept)
+    assert restarted.list_folders("library") == ["Серия", "Серия/День 10"]
+    assert restarted.list_folders("other") == ["Серия", "Серия/День 1"]
+    assert all(not (store.images_dir / image_id).exists() for image_id in removed)
+    assert client.delete("/api/folders", params={"group": "library", "path": ""}).status_code == 422
+    assert client.delete("/api/folders", params={"group": "library", "path": "Серия/../outside"}).status_code == 422
+
+
+def test_delete_folder_rolls_back_if_tree_cannot_be_saved(library, monkeypatch):
+    client, store = library
+    image = upload(client, "Серия/Кадры").json()["images"][0]
+
+    def failed_write(_folders):
+        raise OSError("write failed")
+
+    monkeypatch.setattr(store, "_write_folders", failed_write)
+    with pytest.raises(OSError):
+        store.delete_folder("library", "Серия")
+    restarted = Store(store.root)
+    assert restarted.original_path(image["id"]).is_file()
+    assert restarted.list_folders("library") == ["Серия", "Серия/Кадры"]
+
+
 @pytest.mark.parametrize("path", ["../outside", "/absolute", "A//B", "A/../B", "A/./B", "A/", "A\\B", "C:/file", "A/\0B"])
 def test_bad_folder_path_rejected_atomically(library, path):
     client, store = library

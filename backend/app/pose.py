@@ -78,7 +78,13 @@ def _refine(p, args, iters: int = 25):
             J[:, k] = (_residuals(p + dp, *args) - r) / h
         A, g = J.T @ J, J.T @ r
         while True:
-            step = np.linalg.solve(A + lam * np.diag(np.diag(A) + 1e-12), -g)
+            try:
+                step = np.linalg.solve(A + lam * np.diag(np.diag(A) + 1e-12), -g)
+            except np.linalg.LinAlgError:
+                lam *= 10
+                if lam > 1e8:
+                    return p, r
+                continue
             r2 = _residuals(p + step, *args)
             c2 = float(r2 @ r2)
             if c2 < cost:
@@ -138,7 +144,12 @@ def _solve(corners: np.ndarray, size_mm: float, f: float, cx: float, cy: float, 
         if any(float(np.dot(normal, o["normal"])) > math.cos(math.radians(0.5)) for o in out):
             continue  # то же решение
         Hm = K @ np.column_stack([R[:, 0], R[:, 1], t])  # мм на столе -> пиксели
-        H = flip @ np.linalg.inv(Hm)
+        try:
+            H = flip @ np.linalg.inv(Hm)
+        except np.linalg.LinAlgError:
+            continue
+        if abs(H[2, 2]) < 1e-12 or not np.all(np.isfinite(H)):
+            continue
         cost = 4 * (err / sigma_px) ** 2 + (float(r[8:] @ r[8:]) if rel else 0.0)
         out.append({"err": err, "cost": cost, "edge_dev": cost_lines, "tilt": math.degrees(math.acos(min(1.0, abs(R[2, 2])))),
                     "normal": normal, "H": H / H[2, 2]})
@@ -211,13 +222,25 @@ def ensemble_uncertainty_pct(cal: dict, poly_px: np.ndarray, area_mm2: float, tr
         return 0.0
     corners = np.asarray(cal["corners_px"])
     H0 = np.array(cal["homography"])
-    m0 = area_of(transform(H0, corners))
+    try:
+        m0 = area_of(transform(H0, corners))
+    except Exception:
+        return 0.0
+    if m0 <= 0:
+        return 0.0
     var: dict[str, list[float]] = {}
     alt = 0.0
     for e in ens:
         H = np.array(e["H"])
-        k = area_of(transform(H, corners)) / m0  # насколько этот вариант иначе меряет сам эталон
-        d = area_of(transform(H, poly_px)) / area_mm2 / k - 1
+        try:
+            k = area_of(transform(H, corners)) / m0  # насколько этот вариант иначе меряет сам эталон
+            if k <= 0 or not math.isfinite(k):
+                continue
+            d = area_of(transform(H, poly_px)) / area_mm2 / k - 1
+            if not math.isfinite(d):
+                continue
+        except Exception:
+            continue
         if e["kind"] == "alt":
             alt += e["w"] * d * d
         else:

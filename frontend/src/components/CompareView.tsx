@@ -1,23 +1,29 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import Workspace, { StageFrame, StageTitle, ToolRail } from '@/components/Workspace'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { ArrowLeft, ArrowRight, FileSpreadsheet, Images } from 'lucide-react'
+import Workspace, { StageFrame, StageTitle } from '@/components/Workspace'
+import { roundedAreaChange } from '@/lib/areaComparison'
 import { fmt } from '@/lib/format'
 import { scaleOf, totalsOf } from '@/lib/measure'
 import type { Photo } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
-type Props = { photos: Photo[] }
+type Props = {
+  photos: Photo[]
+  canCompare: boolean
+  onMove?: (index: number, dir: -1 | 1) => void
+  onSaveCsv?: () => void
+  onSaveFiles?: () => void
+}
 
 const GAP = 12 // между фото по горизонтали и между строками
 const PAD = 12 // поле вокруг фото внутри окна сравнения
-const CAPTION = 30 // подпись под фото (24) и отступ до неё (6): площадь и разница с первым — мелко, место отдаём фото
-const MIN_W = 132 // подпись «3 830,2 мм²  +1122%» должна поместиться даже под узким фото
+const CAPTION = 72 // имя файла + площадь + процент на отдельных строках
+const MIN_W = 148 // минимальная ширина карточки для читаемого имени, площади и процента
 const MAX_UP = 2 // крупнее чем вдвое фото не растягиваем — станет мыльным
 const EASE = 'duration-900 ease-[cubic-bezier(.6,0,.2,1)]'
 const DURATION = 900
 const CURVE = 'cubic-bezier(.6,0,.2,1)' // та же кривая, что в EASE
 
-// Кривая CURVE как функция: доля пройденного времени -> доля пути. Нужна, чтобы номер фото во время анимации
-// уменьшался ровно настолько, насколько растягивается рамка, и оставался своего размера
 function curve(x: number) {
   const [x1, y1, x2, y2] = [0.6, 0, 0.2, 1]
   const at = (t: number, a: number, b: number) => 3 * a * t * (1 - t) ** 2 + 3 * b * t ** 2 * (1 - t) + t ** 3
@@ -34,13 +40,25 @@ function curve(x: number) {
 type Size = { w: number; h: number }
 type Box = { x: number; y: number; w: number; h: number }
 
-// место элемента в раскладке — без учёта transform, то есть без идущей анимации
+const BAR_STEPS: [number, string][] = [
+  [10, '1 см'],
+  [50, '5 см'],
+  [100, '10 см'],
+  [500, '50 см'],
+  [1000, '1 м'],
+]
+
+function pickScaleBar(pxPerMm: number): { mm: number; label: string; px: number } {
+  for (const [mm, label] of BAR_STEPS) {
+    if (mm * pxPerMm >= 18) return { mm, label, px: mm * pxPerMm }
+  }
+  const [mm, label] = BAR_STEPS[BAR_STEPS.length - 1]
+  return { mm, label, px: mm * pxPerMm }
+}
+
 const layoutBox = (el: HTMLElement): Box => ({ x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight })
 const sameBox = (a: Box, b: Box) => a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h
 
-// Фото идут строкой, как слова в тексте: не влезло — переносится на следующую строку.
-// Ищем самый крупный масштаб, при котором все строки помещаются в окно по высоте.
-// С переносом бывает, что крупнее помещается, а чуть мельче — нет, поэтому спускаемся от максимума шагами по 3%
 function fitScale(sizes: Size[], cw: number, ch: number, maxK: number) {
   const fits = (k: number) => {
     let rowW = 0
@@ -62,9 +80,7 @@ function fitScale(sizes: Size[], cw: number, ch: number, maxK: number) {
   let k = maxK
   while (k > 1e-4 && !fits(k)) k *= 0.97
   if (k === maxK) return k
-  // окно слишком низкое (телефон): каждое фото по ширине окна, а окно прокручивается
   if (k <= 1e-4) return Math.min(maxK, ...sizes.map((s) => Math.min(cw / s.w, Math.max(ch - CAPTION, 120) / s.h)))
-  // уточняем между последним неподходящим и первым подходящим масштабом
   let lo = k
   let hi = k / 0.97
   for (let i = 0; i < 20; i++) {
@@ -75,36 +91,38 @@ function fitScale(sizes: Size[], cw: number, ch: number, maxK: number) {
   return lo
 }
 
-// Режим «Масштабирование»: выбранные фото рядом. «Один масштаб» — у всех одинаково мм на пиксель экрана,
-// поэтому образцы можно сравнивать на глаз; «Как снято» — каждое фото в своём масштабе
-export default function CompareView({ photos }: Props) {
+// Режим «Сравнение»: выбранные фото рядом без пустой левой панели инструментов.
+// «Один масштаб» — одинаково мм/px экрана; «Как снято» — исходный масштаб каждого фото.
+export default function CompareView({ photos, canCompare, onMove, onSaveCsv, onSaveFiles }: Props) {
   const [norm, setNorm] = useState(true)
   const boxRef = useRef<HTMLDivElement>(null)
   const [box, setBox] = useState({ w: 0, h: 0 })
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = boxRef.current
     if (!el) return
-    // первый размер сразу, не дожидаясь наблюдателя — чтобы фото не появлялись из нулевого размера
-    setBox({ w: el.clientWidth, h: el.clientHeight })
-    const ro = new ResizeObserver(([entry]) => setBox({ w: entry.contentRect.width, h: entry.contentRect.height }))
+    const measure = () => {
+      const w = el.clientWidth
+      const h = el.clientHeight
+      setBox((prev) => (prev.w === w && prev.h === h ? prev : { w, h }))
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
 
   const items = photos.map((p) => ({ p, ppm: scaleOf(p)!.ppm }))
-  const cw = box.w - 2 * PAD
-  const ch = box.h - 2 * PAD
-  // в «Одном масштабе» размеры в мм и k — пикселей экрана на 1 мм; «Как снято» — в пикселях фото
+  const cw = Math.max(0, box.w - 2 * PAD - 4)
+  const ch = Math.max(0, box.h - 2 * PAD - 4)
   const sizes = items.map(({ p, ppm }) => (norm ? { w: p.width / ppm, h: p.height / ppm } : { w: p.width, h: p.height }))
   const maxK = norm ? MAX_UP * Math.min(...items.map((i) => i.ppm)) : MAX_UP
   const k = items.length && cw > 0 && ch > 0 ? fitScale(sizes, cw, ch, maxK) : 0
-  const cm = 10 * k
-  // клетка сетки — 1 см; если она слишком мелкая, то 5 см
-  const cell = norm && k ? (cm >= 12 ? cm : cm * 5) : 24
+  const bar = k > 0 ? pickScaleBar(k) : { mm: 10, label: '1 см', px: 0 }
+  const cm = bar.px
+  const cell = norm && k ? Math.max(16, bar.px) : 24
   const scaleShown = norm && items.length > 0 && k > 0
 
-  // влезает ли подпись масштаба целиком справа от кнопок: проверяем при каждом изменении ширины окна и длины линейки
   const capRef = useRef<HTMLDivElement>(null)
   const [capFits, setCapFits] = useState(true)
   const cmRounded = Math.round(cm)
@@ -118,32 +136,29 @@ export default function CompareView({ photos }: Props) {
     return () => ro.disconnect()
   }, [scaleShown, cmRounded])
 
-  // площадь каждого фото и разница с первым («база»)
-  const areas = items.map(({ p }) => {
-    const totals = totalsOf(p)
-    return totals.count ? totals.mm2 : null
-  })
+  const areas = items.map(({ p }) => totalsOf(p).mm2)
   const base = areas[0]
+
   const cards = items.map(({ p, ppm }, n) => {
     const s = norm ? k / ppm : k
     const area = areas[n]
+    const change = n > 0 && base > 0 ? roundedAreaChange(base, area) : null
     let delta = n === 0 ? 'база' : '—'
-    let deltaColor = 'rgba(232,236,250,.6)'
-    if (n > 0 && area !== null && base) {
-      const v = ((area - base) / base) * 100
-      delta = `${v < 0 ? '−' : '+'}${Math.abs(v).toFixed(0)}%`
-      deltaColor = v < 0 ? '#6495ED' : '#E01E3C'
+    let deltaColor = 'rgba(232,236,250,.65)'
+    if (change !== null) {
+      if (change) {
+        delta = `${change < 0 ? '−' : '+'}${fmt(Math.abs(change))}%`
+        deltaColor = change < 0 ? '#97B8FF' : '#FF8797'
+      } else {
+        delta = area === base ? '0%' : '≈0%'
+      }
     }
-    // линии контуров — 2 px на экране: фото уменьшено в s раз, поэтому в пикселях фото они толще
     const stroke = s > 0 ? 2 / s : 2
-    return { p, s, w: p.width * s, h: p.height * s, px: Math.round(10 * ppm * s), area, delta, deltaColor, n, stroke }
+    const cardBar = pickScaleBar(ppm * s)
+    return { p, s, w: Math.floor(p.width * s), h: Math.floor(p.height * s), px: Math.round(cardBar.px), barLabel: cardBar.label, area, change, delta, deltaColor, n, stroke }
   })
 
-  // Анимация при переключении «Как снято» / «Один масштаб» и при выборе фото. Раньше плавно менялись ширина и высота
-  // карточек: в каждом кадре браузер заново раскладывал все фото и перерисовывал тени и контуры — на Android лагало.
-  // Теперь карточки сразу встают на новое место в новом размере, а плавный переход из старого положения делается
-  // только сдвигом и растяжением уже нарисованной картинки (transform). Его выполняет видеочип, без перерисовки
-  const moving = useRef(new Map<string, HTMLDivElement>()) // «id:frame» — фото с рамкой, «id:caption» — подпись
+  const moving = useRef(new Map<string, HTMLDivElement>())
   const placed = useRef(new Map<string, Box>())
   const animKey = `${norm}|${cards.map((c) => c.p.id).join(',')}`
   const lastAnimKey = useRef(animKey)
@@ -161,24 +176,20 @@ export default function CompareView({ photos }: Props) {
       const before = placed.current.get(key)
       placed.current.set(key, now)
       if (!before) {
-        // новое фото проявляется на своём месте
         if (animate) el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 400, easing: 'ease-out' })
         continue
       }
       if (sameBox(before, now)) continue
-      // где элемент виден прямо сейчас: прежнее место плюс ещё не доигравшая анимация
       const current = getComputedStyle(el).transform
       const m = new DOMMatrixReadOnly(current === 'none' ? undefined : current)
       for (const running of el.getAnimations({ subtree: true })) running.cancel()
-      // окно поменяло размер — встаём на место сразу, без догоняющей анимации
-      if (!animate) continue
+      if (!animate || !now.w || !now.h) continue
       const from = key.endsWith(':frame') ? (before.w * m.a) / now.w : 1
       el.animate([{ transform: `translate(${before.x + m.e - now.x}px, ${before.y + m.f - now.y}px) scale(${from})` }, { transform: 'none' }], {
         duration: DURATION,
         easing: CURVE,
       })
       if (Math.abs(from - 1) < 0.02) continue
-      // номер фото и «1 см = N px» растягиваем обратно, чтобы они оставались своего размера
       const steps = Array.from({ length: 31 }, (_, i) => i / 30)
       for (const keep of el.querySelectorAll<HTMLElement>('[data-keep-size]')) {
         keep.animate(
@@ -186,7 +197,6 @@ export default function CompareView({ photos }: Props) {
           { duration: DURATION, easing: 'linear' },
         )
       }
-      // контуры растягиваются вместе с фото и при сильном масштабе выглядели бы толстыми — проявляем их в конце
       if (Math.abs(from - 1) > 0.15) {
         el.querySelector('svg')?.animate(
           [
@@ -202,24 +212,22 @@ export default function CompareView({ photos }: Props) {
   })
 
   return (
-    <Workspace rail={<ToolRail disabled />}>
+    <Workspace hideRail>
       <StageTitle name={`Масштабирование · выбрано ${photos.length}`} />
-      {/* окно сравнения занимает всё место до низа экрана */}
       <StageFrame className="h-[80svh] lg:h-auto lg:min-h-0 lg:flex-1">
         <div className="absolute inset-0 z-[1] flex flex-col gap-3 bg-[#070918] px-3 py-3 lg:gap-3.5 lg:px-[22px] lg:py-[18px]">
-          {/* заголовок, переключатель и масштаб — одной строкой сверху, чтобы фото досталось больше места.
-              Строка никогда не переносится, иначе кнопки прыгали бы при переключении: на узком компьютере подпись масштаба
-              прячется, если не влезает целиком; на телефоне кнопки всегда строкой ниже заголовка */}
-          <div className="flex shrink-0 flex-col items-start gap-2 lg:flex-row lg:items-center lg:gap-4 xl:gap-[22px]">
-            <div className="flex h-7 shrink-0 items-center font-display text-sm font-medium tracking-[.12em] whitespace-nowrap xl:text-[15px]">СРАВНЕНИЕ ПО МАСШТАБУ</div>
-            {/* переключатель сразу справа от заголовка, за ним — сколько пикселей в 1 см (только в «Одном масштабе») */}
-            <div className="flex max-w-full min-w-0 flex-1 items-center gap-3 lg:gap-[18px]">
+          <div className="flex shrink-0 flex-wrap items-center gap-2 lg:flex-nowrap lg:gap-4">
+            <div className="flex h-7 shrink-0 items-center font-display text-sm font-semibold tracking-[.12em] whitespace-nowrap xl:text-[15px]">
+              СРАВНЕНИЕ ПО МАСШТАБУ
+            </div>
+
+            <div className="flex max-w-full min-w-0 flex-1 items-center gap-3 lg:gap-4">
               <div className="flex shrink-0 border border-lab-sky/45 font-mono text-[10px] font-semibold tracking-[.1em]">
                 <button
                   type="button"
                   onClick={() => setNorm(false)}
                   aria-pressed={!norm}
-                  className={cn('flex h-7 items-center px-2.5', norm ? 'text-lab-text/70 hover:text-white' : 'bg-lab-blue text-white')}
+                  className={cn('flex h-7 items-center px-2.5 transition-colors', norm ? 'text-lab-text/70 hover:text-white' : 'bg-lab-blue text-white')}
                 >
                   КАК СНЯТО
                 </button>
@@ -227,24 +235,50 @@ export default function CompareView({ photos }: Props) {
                   type="button"
                   onClick={() => setNorm(true)}
                   aria-pressed={norm}
-                  className={cn('flex h-7 items-center px-2.5', norm ? 'bg-lab-blue text-white' : 'text-lab-text/70 hover:text-white')}
+                  className={cn('flex h-7 items-center px-2.5 transition-colors', norm ? 'bg-lab-blue text-white' : 'text-lab-text/70 hover:text-white')}
                 >
                   ОДИН МАСШТАБ
                 </button>
               </div>
-              {/* подпись последняя в строке: когда её нет («Как снято» или ничего не выбрано), кнопки остаются на месте.
-                  Не влезает целиком — не показываем совсем, обрубок «1 см» хуже, чем ничего */}
+
               {scaleShown && (
                 <div ref={capRef} className="flex h-7 min-w-0 flex-1 items-center overflow-hidden">
                   <div
                     aria-hidden={!capFits}
                     className={cn('flex shrink-0 items-center gap-2.5 font-mono text-xs font-medium whitespace-nowrap text-lab-text/75', !capFits && 'invisible')}
                   >
-                    <div className={cn('h-2 shrink-0 border-2 border-t-0 border-lab-sky transition-[width]', EASE)} style={{ width: cm }} />1 см = {Math.round(cm)} px
+                    <div className={cn('h-2 shrink-0 border-2 border-t-0 border-lab-sky transition-[width]', EASE)} style={{ width: Math.min(cm, 160) }} />{bar.label} = {Math.round(cm)} px
                   </div>
                 </div>
               )}
             </div>
+
+            {photos.length >= 2 && (onSaveCsv || onSaveFiles) && (
+              <div className="flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] font-medium tracking-[.06em]">
+                {onSaveCsv && (
+                  <button
+                    type="button"
+                    onClick={onSaveCsv}
+                    title="Выгрузить таблицу CSV по выбранным кадрам"
+                    className="flex h-7 items-center gap-1.5 border border-lab-sky/40 bg-lab-blue/10 px-2.5 text-lab-text transition-colors hover:border-lab-sky hover:bg-lab-blue/20 hover:text-white"
+                  >
+                    <FileSpreadsheet className="size-3.5 text-lab-sky" aria-hidden="true" />
+                    CSV
+                  </button>
+                )}
+                {onSaveFiles && (
+                  <button
+                    type="button"
+                    onClick={onSaveFiles}
+                    title="Сохранить выбранные кадры в едином масштабе"
+                    className="flex h-7 items-center gap-1.5 border border-lab-red/55 bg-lab-red/12 px-2.5 text-white transition-colors hover:bg-lab-red/25"
+                  >
+                    <Images className="size-3.5 text-lab-red" aria-hidden="true" />
+                    ФОТО
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           <div
@@ -301,32 +335,68 @@ export default function CompareView({ photos }: Props) {
                           )}
                         </svg>
                       </div>
-                      {/* в «Одном масштабе» у всех одинаково — это написано внизу, на фото не дублируем */}
+
                       {!norm && (
                         <span data-keep-size className="absolute top-2 left-2 origin-top-left bg-lab-blue px-2 py-[3px] font-mono text-[11px] font-semibold whitespace-nowrap text-white">
-                          1 см = {c.px} px
+                          {c.barLabel} = {c.px} px
                         </span>
                       )}
-                      <span data-keep-size className="absolute top-2 right-2 flex h-[22px] origin-top-right min-w-[22px] items-center justify-center border-2 border-lab-blue bg-lab-blue px-1 font-mono text-[11px] font-semibold text-white">
-                        {c.n + 1}
-                      </span>
+
+                      <div data-keep-size className="absolute top-2 right-2 flex origin-top-right items-center gap-0.5">
+                        {onMove && cards.length >= 2 && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={c.n === 0}
+                              onClick={() => onMove(c.n, -1)}
+                              aria-label={`Сдвинуть кадр ${c.n + 1} левее`}
+                              title="Сдвинуть левее (ближе к базовому кадру № 1)"
+                              className="flex size-[22px] items-center justify-center border border-lab-sky/50 bg-lab-bg/85 text-lab-text transition-colors hover:border-lab-blue hover:bg-lab-blue hover:text-white disabled:opacity-30"
+                            >
+                              <ArrowLeft className="size-3" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={c.n === cards.length - 1}
+                              onClick={() => onMove(c.n, 1)}
+                              aria-label={`Сдвинуть кадр ${c.n + 1} правее`}
+                              title="Сдвинуть правее"
+                              className="flex size-[22px] items-center justify-center border border-lab-sky/50 bg-lab-bg/85 text-lab-text transition-colors hover:border-lab-blue hover:bg-lab-blue hover:text-white disabled:opacity-30"
+                            >
+                              <ArrowRight className="size-3" aria-hidden="true" />
+                            </button>
+                          </>
+                        )}
+                        <span className="flex h-[22px] min-w-[22px] items-center justify-center border border-lab-blue bg-lab-blue px-1 font-mono text-[11px] font-semibold text-white">
+                          {c.n + 1}
+                        </span>
+                      </div>
                     </div>
+
                     <div
                       ref={track(`${c.p.id}:caption`)}
-                      className="flex h-6 w-full origin-top-left items-center justify-between gap-2 bg-lab-bg/85 px-1.5 font-mono text-[11px] font-medium whitespace-nowrap"
+                      className="flex h-[64px] w-full origin-top-left flex-col items-center justify-center bg-lab-bg/88 px-2 font-mono whitespace-nowrap"
                     >
-                      <span className="truncate text-xs text-white">{c.area !== null ? `${fmt(c.area, 1)} мм²` : 'нет контура'}</span>
-                      <span style={{ color: c.deltaColor }}>{c.delta}</span>
+                      <span className="max-w-full truncate text-[11px] leading-4 text-lab-text/70" title={c.p.name}>
+                        {c.p.name}
+                      </span>
+                      <span className="max-w-full truncate text-xs leading-4.5 font-medium text-white tabular-nums">{fmt(c.area)} мм²</span>
+                      <span
+                        className={c.change === null ? 'text-[11.5px] leading-5' : 'text-[20px] leading-5.5 font-semibold tabular-nums'}
+                        style={{ color: c.deltaColor }}
+                        title={c.change !== null ? 'Изменение площади относительно кадра № 1' : undefined}
+                      >
+                        {c.delta}
+                      </span>
                     </div>
                   </div>
                 ))}
               </div>
             ) : (
-              <div className="flex h-full items-center justify-center p-6 text-center text-[15px] leading-normal text-lab-text/62">
-                <span>
-                  <span className="lg:hidden">Отметьте фото в ленте внизу</span>
-                  <span className="hidden lg:inline">Отметьте фото справа</span> — они появятся здесь в одном масштабе. Для сравнения нужно два фото или больше.
-                </span>
+              <div className="flex h-full items-center justify-center p-6 text-center text-[15px] leading-normal text-lab-text/65">
+                {canCompare
+                  ? 'Отметьте два снимка или больше справа в порядке наблюдений.'
+                  : 'Для сравнения нужны два снимка с эталоном и замкнутым контуром. Нажмите на неподходящий снимок справа, чтобы доразметить его.'}
               </div>
             )}
           </div>

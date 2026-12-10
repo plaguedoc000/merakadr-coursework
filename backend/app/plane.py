@@ -56,7 +56,8 @@ def _quad(contour: np.ndarray) -> np.ndarray | None:
 
 def _edge_line(lin: np.ndarray, p0: np.ndarray, p1: np.ndarray, inside: np.ndarray):
     """Два прохода: широкое окно ±24 пикс. находит край, даже если грубая прямая мимо на десяток пикселей,
-    узкое ±6 пикс. вокруг найденной прямой уточняет его, не задевая соседних предметов."""
+    узкое окно вокруг найденной прямой уточняет его, не задевая соседних предметов. При сильном размытии
+    узкое окно обрезает перепад яркости — тогда пробуем ±12 пикс. или оставляем широкий проход."""
     first = _edge_pass(lin, p0, p1, inside, 24.0)
     if first is None:
         return None
@@ -64,7 +65,11 @@ def _edge_line(lin: np.ndarray, p0: np.ndarray, p1: np.ndarray, inside: np.ndarr
     d = np.array([vx, vy])
     q0 = np.array([x0, y0]) + np.dot(p0 - [x0, y0], d) * d  # концы отрезка — на найденной прямой
     q1 = np.array([x0, y0]) + np.dot(p1 - [x0, y0], d) * d
-    return _edge_pass(lin, q0, q1, inside, 6.0) or first
+    for r in (6.0, 12.0):
+        narrow = _edge_pass(lin, q0, q1, inside, r)
+        if narrow is not None and narrow[3] >= 0.94 * first[3] and narrow[1] <= first[1] * 1.15:
+            return narrow
+    return first
 
 
 def _edge_pass(lin: np.ndarray, p0: np.ndarray, p1: np.ndarray, inside: np.ndarray, r: float):
@@ -74,6 +79,8 @@ def _edge_pass(lin: np.ndarray, p0: np.ndarray, p1: np.ndarray, inside: np.ndarr
 
     d = p1 - p0
     length = float(np.hypot(*d))
+    if length < 1e-9:
+        return None
     d /= length
     n = np.array([d[1], -d[0]])
     if np.dot(n, (p0 + p1) / 2 - inside) < 0:
@@ -83,23 +90,35 @@ def _edge_pass(lin: np.ndarray, p0: np.ndarray, p1: np.ndarray, inside: np.ndarr
     base = p0[None, :] + ts[:, None] * (p1 - p0)[None, :]
     offs = np.arange(-r, r + 1e-9, 0.25)
     prof = _bilinear(lin, base[:, 0:1] + offs[None, :] * n[0], base[:, 1:2] + offs[None, :] * n[1])
-    pts = []
-    for row, b in zip(prof, base):
-        sheet_lvl = np.median(row[offs <= -r / 2])
-        table_lvl = np.median(row[offs >= r / 2])
-        if abs(sheet_lvl - table_lvl) < 8:
-            continue  # здесь край перекрыт образцом или тенью
-        # лист обычно светлее стола, но бывает и наоборот — переход ищем в нужную сторону
-        s = (row - (sheet_lvl + table_lvl) / 2) * np.sign(sheet_lvl - table_lvl)
-        idx = np.where((s[:-1] > 0) & (s[1:] <= 0))[0]
-        if len(idx) == 0:
-            continue
-        j = idx[np.argmin(np.abs(offs[idx]))]  # полосы дерева дают лишние переходы — берём ближайший к грубой прямой
-        o = offs[j] + s[j] / (s[j] - s[j + 1] + 1e-12) * (offs[j + 1] - offs[j])
-        pts.append(b + o * n)
-    if len(pts) < 10:
+    sheet_lvl = np.median(prof[:, offs <= -r / 2], axis=1)
+    table_lvl = np.median(prof[:, offs >= r / 2], axis=1)
+    diff = np.abs(sheet_lvl - table_lvl)
+    ok_lvl = diff >= 8.0
+    if int(ok_lvl.sum()) < 10:
         return None
-    pts = np.array(pts, np.float32)
+    prof_ok = prof[ok_lvl]
+    base_ok = base[ok_lvl]
+    diff_ok = diff[ok_lvl]
+    # лист обычно светлее стола, но бывает и наоборот — переход ищем в нужную сторону
+    mid = 0.5 * (sheet_lvl[ok_lvl] + table_lvl[ok_lvl])
+    sgn = np.sign(sheet_lvl[ok_lvl] - table_lvl[ok_lvl])
+    s = (prof_ok - mid[:, None]) * sgn[:, None]
+    cross = (s[:, :-1] > 0) & (s[:, 1:] <= 0)
+    abs_o = np.abs(offs[:-1])[None, :]
+    # полосы дерева дают лишние переходы — берём ближайший к грубой прямой
+    dist_o = np.where(cross, abs_o, 1e9)
+    j = np.argmin(dist_o, axis=1)
+    rows_idx = np.arange(len(s))
+    has = dist_o[rows_idx, j] < 1e8
+    if int(has.sum()) < 10:
+        return None
+    r_h = rows_idx[has]
+    j_h = j[has]
+    sj = s[r_h, j_h]
+    sj1 = s[r_h, j_h + 1]
+    o = offs[j_h] + sj / (sj - sj1 + 1e-12) * (offs[j_h + 1] - offs[j_h])
+    pts = (base_ok[has] + o[:, None] * n[None, :]).astype(np.float32)
+    contrasts_arr = diff_ok[has].astype(np.float64)
     good = np.ones(len(pts), bool)
     for _ in range(3):
         line = cv2.fitLine(pts[good], cv2.DIST_HUBER, 0, 0.01, 0.01).ravel()
@@ -112,7 +131,7 @@ def _edge_pass(lin: np.ndarray, p0: np.ndarray, p1: np.ndarray, inside: np.ndarr
     along = (pts[good] - p0) @ d
     if along.max() - along.min() < 0.6 * length:
         return None
-    return line, float(np.sqrt(np.mean(res[good] ** 2))), int(good.sum())
+    return line, float(np.sqrt(np.mean(res[good] ** 2))), int(good.sum()), float(np.median(contrasts_arr[good]))
 
 
 def _homog_line(line) -> np.ndarray:
@@ -120,17 +139,25 @@ def _homog_line(line) -> np.ndarray:
     return np.cross([x0, y0, 1.0], [x0 + vx, y0 + vy, 1.0])
 
 
-def plane_from_sheet(sheet: np.ndarray, marker: np.ndarray, marker_mm: float, lines) -> tuple[np.ndarray, np.ndarray]:
+def plane_from_sheet(sheet: np.ndarray, marker: np.ndarray, marker_mm: float, lines) -> tuple[np.ndarray, np.ndarray] | None:
     """Гомография «пиксели -> мм» по линии горизонта листа и квадрату эталона. Возвращает (H, углы листа в мм)."""
     hl = [_homog_line(l) for l in lines]
     v1 = np.cross(hl[0], hl[2])  # точка схода одной пары противоположных сторон
     v2 = np.cross(hl[1], hl[3])
     horizon = np.cross(v1, v2)
+    if abs(horizon[2]) < 1e-12:
+        return None
     horizon = horizon / horizon[2]
     Hp = np.array([[1.0, 0, 0], [0, 1.0, 0], horizon])  # линия горизонта уходит в бесконечность: параллельное снова параллельно
-    A = fit_affine(apply_transform(Hp, marker), marker_square_mm(marker_mm))
-    H = A @ Hp
-    return H / H[2, 2], apply_transform(H, sheet)
+    try:
+        A = fit_affine(apply_transform(Hp, marker), marker_square_mm(marker_mm))
+        H = A @ Hp
+        if abs(H[2, 2]) < 1e-12:
+            return None
+        H = H / H[2, 2]
+        return H, apply_transform(H, sheet)
+    except Exception:
+        return None
 
 
 def _angles(q: np.ndarray) -> np.ndarray:
@@ -205,14 +232,15 @@ def _horizon_3(la, lc, lb, marker, marker_mm):
         return math.degrees(math.asin(min(1.0, cosv))), M  # 0 — перпендикулярны
 
     best = None
-    for psi in np.linspace(0, math.pi, 721, endpoint=False):
+    steps = 120
+    for psi in np.linspace(0, math.pi, steps, endpoint=False):
         e, M = angle_err(psi)
         if e is not None and (best is None or e < best[0]):
             best = (e, psi, M)
     if best is None:
         return None
-    lo, hi = best[1] - math.pi / 720, best[1] + math.pi / 720
-    for _ in range(40):  # уточняем золотым сечением
+    lo, hi = best[1] - math.pi / steps, best[1] + math.pi / steps
+    for _ in range(36):  # уточняем золотым сечением
         m1, m2 = lo + (hi - lo) * 0.382, lo + (hi - lo) * 0.618
         e1, _ = angle_err(m1)
         e2, _ = angle_err(m2)
@@ -290,7 +318,10 @@ def _top_view(v1: np.ndarray, v2: np.ndarray, w: int, h: int) -> np.ndarray:
             f = math.sqrt(f2)
     K = np.array([[f, 0, c[0]], [0, f, c[1]], [0, 0, 1.0]])
     n = K.T @ np.cross(v1, v2)  # нормаль стола в координатах камеры
-    n = n / np.linalg.norm(n) * (1 if n[2] >= 0 else -1)
+    norm_n = float(np.linalg.norm(n))
+    if norm_n < 1e-12:
+        return np.eye(3)
+    n = n / norm_n * (1 if n[2] >= 0 else -1)
     axis = np.cross(n, [0.0, 0.0, 1.0])
     sin_a = float(np.linalg.norm(axis))
     R = cv2.Rodrigues(axis / sin_a * math.atan2(sin_a, float(n[2])))[0] if sin_a > 1e-9 else np.eye(3)
@@ -339,7 +370,10 @@ def _solve(fits, marker, marker_mm, contour, s) -> dict | None:
         if any(abs(p[2]) < 1e-12 for p in corners):
             return None
         sheet = np.array([p[:2] / p[2] for p in corners])
-        H, sheet_mm = plane_from_sheet(sheet, marker, marker_mm, lines)
+        solved = plane_from_sheet(sheet, marker, marker_mm, lines)
+        if solved is None:
+            return None
+        H, sheet_mm = solved
         dev = float(np.max(np.abs(_angles(sheet_mm) - 90)))
         if dev > MAX_ANGLE_DEV:
             return None
@@ -358,16 +392,24 @@ def _solve(fits, marker, marker_mm, contour, s) -> dict | None:
         return None
     # проверка: расстояние между противоположными сторонами — как у листа A4 или Letter
     vx, vy, x0, y0 = lines[i]
-    a_mm = apply_transform(H, np.array([[x0, y0], [x0 + 100 * vx, y0 + 100 * vy]]))
     vx2, vy2, x2, y2 = lines[j]
-    c_mm = apply_transform(H, np.array([[x2, y2]]))[0]
+    try:
+        a_mm = apply_transform(H, np.array([[x0, y0], [x0 + 100 * vx, y0 + 100 * vy]]))
+        c_mm = apply_transform(H, np.array([[x2, y2]]))[0]
+    except Exception:
+        return None
     da = a_mm[1] - a_mm[0]
-    width = abs(np.cross(np.append(da, 0), np.append(c_mm - a_mm[0], 0))[2]) / np.linalg.norm(da)
+    da_norm = float(np.linalg.norm(da))
+    if da_norm < 1e-12:
+        return None
+    width = abs(np.cross(np.append(da, 0), np.append(c_mm - a_mm[0], 0))[2]) / da_norm
     if min(abs(width / p - 1) for p in PAPER_MM) > 0.015:
         return None
     hl = [_homog_line(l) for l in (lines[i], lines[k], lines[j])]
-    corners = [np.cross(hl[0], hl[1]), np.cross(hl[1], hl[2])]
-    corners = [p[:2] / p[2] for p in corners]
+    raw_corners = [np.cross(hl[0], hl[1]), np.cross(hl[1], hl[2])]
+    if any(abs(p[2]) < 1e-12 for p in raw_corners):
+        return None
+    corners = [p[:2] / p[2] for p in raw_corners]
     return {"source": "sheet", "sides": 3, "corners_px": [list(np.round(p, 2)) for p in corners],
             "homography": H.tolist(), "width_mm": round(float(width), 1), "edge_rms_px": round(rms, 3),
             "span_px": round(float(np.hypot(*(corners[1] - corners[0]))), 1)}

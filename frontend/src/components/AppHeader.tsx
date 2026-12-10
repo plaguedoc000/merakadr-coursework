@@ -1,26 +1,39 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import AuthButton from '@/components/AuthButton'
+import { useEffect, useRef, useState } from 'react'
+import { Archive, ChevronDown, Columns2, Download, FileSpreadsheet, Images } from 'lucide-react'
+import AuthButton, { type AuthControlProps } from '@/components/AuthButton'
 import Logo from '@/components/Logo'
 import { cn } from '@/lib/utils'
 
-type Props = {
+type Props = AuthControlProps & {
   picking: boolean
   normalized: boolean
+  hasPhotos: boolean
+  comparableCount: number
   onScale: () => void
   onSaveCsv: () => void
   onSaveFiles: () => void
+  onSaveZip: () => void
 }
 
-const SAVE_BUTTON =
-  'flex h-10 items-center border border-lab-sky/40 px-3 whitespace-nowrap lg:h-9 lg:px-4 transition-colors outline-none hover:bg-lab-blue/15 focus-visible:ring-2 focus-visible:ring-lab-blue focus-visible:ring-inset'
-
-// Шапка: логотип, две кнопки — «Сохранить» и «Масштабирование» — и вход через Флида ID.
-// «Сохранить» раскрывается в две: «Сохранить CSV» (таблица) и «Сохранить файлы» (фото в общем масштабе)
-export default function AppHeader({ picking, normalized, onScale, onSaveCsv, onSaveFiles }: Props) {
+// Шапка: логотип, выпадающее меню «Сохранить», кнопка «Масштабирование» и вход в аккаунт.
+export default function AppHeader({
+  auth,
+  syncing,
+  onLoginSuccess,
+  onLogout,
+  onSyncNow,
+  picking,
+  normalized,
+  hasPhotos,
+  comparableCount,
+  onScale,
+  onSaveCsv,
+  onSaveFiles,
+  onSaveZip,
+}: Props) {
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
 
-  // щелчок мимо кнопок или Esc — сворачиваем обратно
   useEffect(() => {
     if (!open) return
     const onDown = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false)
@@ -39,74 +52,102 @@ export default function AppHeader({ picking, normalized, onScale, onSaveCsv, onS
   }
 
   return (
-    <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2.5 border-b border-lab-sky/20 px-3 py-2 lg:h-16 lg:gap-x-4 lg:px-7 lg:py-0">
+    <header className="flex shrink-0 items-center justify-between gap-2 border-b border-lab-sky/20 px-2.5 py-2 sm:px-3 lg:h-16 lg:gap-4 lg:px-7 lg:py-0">
       <Logo />
 
-      <nav className="flex gap-2 font-mono text-xs font-medium tracking-[.08em]">
-        <div ref={box} className="flex">
-          <Unfold shown={!open}>
-            <button type="button" onClick={() => setOpen(true)} title="Сохранить таблицу или фото" className={SAVE_BUTTON}>
-              СОХРАНИТЬ
-            </button>
-          </Unfold>
-          <Unfold shown={open} delay={40}>
-            <button type="button" onClick={() => choose(onSaveCsv)} title="Таблица измерений для Excel" className={SAVE_BUTTON}>
-              <span className="lg:hidden">CSV</span>
-              <span className="hidden lg:inline">СОХРАНИТЬ CSV</span>
-            </button>
-          </Unfold>
-          <Unfold shown={open} delay={110} gap>
-            <button
-              type="button"
-              onClick={() => choose(onSaveFiles)}
-              title="Фото в общем масштабе с контурами эталона и областей и подписью: имя, площадь, дата"
-              className={cn(SAVE_BUTTON, 'border-lab-red/70 hover:bg-lab-red/15')}
+      <nav className="flex items-center gap-1.5 font-mono text-[11px] font-medium tracking-[.06em] sm:gap-2 sm:text-xs sm:tracking-[.08em]">
+        <div ref={box} className="relative">
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            disabled={!hasPhotos}
+            aria-expanded={open}
+            aria-haspopup="menu"
+            title={hasPhotos ? 'Выгрузить таблицу CSV, фото в масштабе или полный архив ZIP' : 'Добавьте фото, чтобы сохранить результаты'}
+            className={cn(
+              'flex h-9 items-center gap-1 border border-lab-sky/40 px-2 whitespace-nowrap transition-colors outline-none hover:bg-lab-blue/15 focus-visible:ring-2 focus-visible:ring-lab-blue focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-40 sm:gap-1.5 sm:px-3 lg:px-3.5',
+              open && 'border-lab-blue bg-lab-blue/15 text-white',
+            )}
+          >
+            <Download className="hidden size-3.5 shrink-0 text-lab-sky sm:block" aria-hidden="true" />
+            <span>СОХРАНИТЬ</span>
+            <ChevronDown className={cn('size-3 shrink-0 text-lab-text/65 transition-transform sm:size-3.5', open && 'rotate-180')} aria-hidden="true" />
+          </button>
+
+          {open && (
+            <div
+              role="menu"
+              className="absolute top-full right-0 z-50 mt-1.5 w-72 border border-[#3549A6] bg-[#0A0D22] p-1 shadow-[0_12px_36px_rgba(4,5,15,.92),0_0_24px_rgba(53,73,166,.3)]"
             >
-              <span className="lg:hidden">ФАЙЛЫ</span>
-              <span className="hidden lg:inline">СОХРАНИТЬ ФАЙЛЫ</span>
-            </button>
-          </Unfold>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => choose(onSaveCsv)}
+                className="flex w-full items-start gap-2.5 px-3 py-2.5 text-left transition-colors outline-none hover:bg-lab-blue/18 focus-visible:bg-lab-blue/20"
+              >
+                <FileSpreadsheet className="mt-0.5 size-4 shrink-0 text-lab-sky" aria-hidden="true" />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-xs font-semibold tracking-[.06em] text-white">ТАБЛИЦА CSV</span>
+                  <span className="block text-[11px] leading-snug font-normal tracking-normal text-lab-text/65">
+                    Площади и даты измерений всех фото папки для Excel
+                  </span>
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => choose(onSaveFiles)}
+                className="flex w-full items-start gap-2.5 border-t border-lab-sky/15 px-3 py-2.5 text-left transition-colors outline-none hover:bg-lab-red/15 focus-visible:bg-lab-red/18"
+              >
+                <Images className="mt-0.5 size-4 shrink-0 text-lab-red" aria-hidden="true" />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-xs font-semibold tracking-[.06em] text-white">ФОТО В МАСШТАБЕ (JPG / ZIP)</span>
+                  <span className="block text-[11px] leading-snug font-normal tracking-normal text-lab-text/65">
+                    {normalized ? 'Только приведённые к масштабу, с контурами и подписью' : 'Откалиброванные фото папки с контурами и подписью'}
+                  </span>
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => choose(onSaveZip)}
+                className="flex w-full items-start gap-2.5 border-t border-lab-sky/15 px-3 py-2.5 text-left transition-colors outline-none hover:bg-lab-blue/18 focus-visible:bg-lab-blue/20"
+              >
+                <Archive className="mt-0.5 size-4 shrink-0 text-lab-sky" aria-hidden="true" />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-xs font-semibold tracking-[.06em] text-white">ПОЛНЫЙ АРХИВ (ZIP)</span>
+                  <span className="block text-[11px] leading-snug font-normal tracking-normal text-lab-text/65">
+                    CSV, JSON-отчёт и снимки с координатной сеткой 1 см
+                  </span>
+                </span>
+              </button>
+            </div>
+          )}
         </div>
+
         <button
           type="button"
           onClick={onScale}
+          disabled={!hasPhotos && !picking}
           aria-pressed={picking}
-          title="Масштабирование: выберите фото и приведите их к одному масштабу по эталону (C)"
+          title="Приведение серии снимков к единому физическому масштабу (C)"
           className={cn(
-            'flex h-10 items-center gap-2 border border-lab-blue px-3 shadow-[0_0_16px_rgba(81,112,255,.3)] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-white lg:h-9 lg:px-4',
-            picking || normalized ? 'bg-lab-blue' : 'bg-lab-blue/12 hover:bg-lab-blue/25',
+            'flex h-9 items-center gap-1.5 border border-lab-blue px-2 shadow-[0_0_16px_rgba(81,112,255,.3)] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-white disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none sm:gap-2 sm:px-3 lg:px-3.5',
+            picking || normalized ? 'bg-lab-blue text-white' : 'bg-lab-blue/14 text-lab-text hover:bg-lab-blue/25 hover:text-white',
           )}
         >
-          <span
-            className="size-3 shrink-0 rounded-full border-2 border-lab-sky"
-            style={{ background: 'linear-gradient(90deg,#5170FF 50%,transparent 50%)' }}
-          />
-          {/* на телефоне подпись короче, чтобы шапка уместилась в одну строку */}
-          <span className="lg:hidden">{normalized ? 'МАСШТАБ ✓' : 'МАСШТАБ'}</span>
-          <span className="hidden lg:inline">{normalized ? 'МАСШТАБИРОВАНИЕ ✓' : 'МАСШТАБИРОВАНИЕ'}</span>
+          <Columns2 className="hidden size-3.5 shrink-0 sm:block" aria-hidden="true" />
+          <span className="sm:hidden">{normalized ? 'МАСШТАБ ✓' : 'МАСШТАБ'}</span>
+          <span className="hidden sm:inline">{normalized ? 'В МАСШТАБЕ' : 'МАСШТАБИРОВАНИЕ'}</span>
+          {comparableCount > 0 && !normalized && (
+            <span className="flex h-4 min-w-4 items-center justify-center bg-lab-blue/40 px-1 text-[10px] font-semibold text-white">
+              {comparableCount}
+            </span>
+          )}
         </button>
-        <AuthButton />
+
+        <AuthButton auth={auth} syncing={syncing} onLoginSuccess={onLoginSuccess} onLogout={onLogout} onSyncNow={onSyncNow} />
       </nav>
     </header>
-  )
-}
-
-// Обёртка для анимации: кнопка выезжает, расширяясь от нулевой ширины, или прячется обратно
-function Unfold({ shown, delay = 0, gap, children }: { shown: boolean; delay?: number; gap?: boolean; children: ReactNode }) {
-  return (
-    <div
-      aria-hidden={!shown}
-      inert={!shown}
-      className="overflow-hidden transition-[max-width,opacity,margin,transform] duration-300 ease-[cubic-bezier(.6,0,.2,1)]"
-      style={{
-        maxWidth: shown ? 170 : 0,
-        opacity: shown ? 1 : 0,
-        marginLeft: gap && shown ? 8 : 0,
-        transform: shown ? 'none' : 'translateX(-8px)',
-        transitionDelay: shown ? `${delay}ms` : '0ms',
-      }}
-    >
-      {children}
-    </div>
   )
 }

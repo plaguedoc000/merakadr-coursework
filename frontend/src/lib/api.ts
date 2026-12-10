@@ -8,6 +8,7 @@ export type Health = { status: string; version: string; images: number; heic_sup
 export type ApiCalibration = {
   kind?: 'square' | 'segment'
   corners_px: [number, number][]
+  marker_size_mm?: number
   // эталон-отрезок: два конца и длина в мм
   segment_px?: [number, number][]
   segment_mm?: number
@@ -44,9 +45,11 @@ export type ApiImage = {
 
 type Upload = { images: ApiImage[]; errors: { filename: string; message: string }[] }
 
-export type AuthUser = { id: string; name: string }
+export type AuthUser = { id: string; name: string; email?: string }
 
 export type AuthState = { user: AuthUser | null; flida_client_id: string | null }
+
+export type LoginResult = { user: AuthUser; claimed_images?: number }
 
 async function send(path: string, init?: RequestInit): Promise<Response> {
   const json = typeof init?.body === 'string'
@@ -84,11 +87,26 @@ const ids = (list: string[]) => `image_ids=${list.map(encodeURIComponent).join('
 export const api = {
   health: () => request<Health>('/health'),
 
-  // Вход через Флида ID: сервер проверяет access_token у Флиды и держит сессию в cookie, см. lib/flida.ts
+  // Авторизация: встроенные аккаунты МераКадр и опциональный Флида ID. Сессия хранится в HttpOnly cookie
   me: () => request<AuthState>('/auth/me'),
 
-  loginFlida: (accessToken: string) =>
-    request<{ user: AuthUser }>('/auth/flida', { method: 'POST', body: JSON.stringify({ access_token: accessToken }) }),
+  register: (login: string, password: string, name?: string, guestGroup?: string) =>
+    request<LoginResult>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ login, password, name: name?.trim() || undefined, guest_group: guestGroup }),
+    }),
+
+  login: (login: string, password: string, guestGroup?: string) =>
+    request<LoginResult>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ login, password, guest_group: guestGroup }),
+    }),
+
+  loginFlida: (accessToken: string, guestGroup?: string) =>
+    request<LoginResult>('/auth/flida', {
+      method: 'POST',
+      body: JSON.stringify({ access_token: accessToken, guest_group: guestGroup }),
+    }),
 
   logout: () => request<{ user: null }>('/auth/logout', { method: 'POST' }),
 
@@ -97,8 +115,10 @@ export const api = {
   listFolders: (group: string) => request<{ folders: string[] }>(`/folders?group=${encodeURIComponent(group)}`),
   addFolders: (group: string, paths: string[]) =>
     request<{ folders: string[] }>('/folders', { method: 'POST', body: JSON.stringify({ group, paths }) }),
+  deleteFolder: (group: string, path: string) =>
+    request<{ deleted_images: string[] }>(`/folders?${new URLSearchParams({ group, path })}`, { method: 'DELETE' }),
 
-  // Сервер сразу ищет эталон и калибрует масштаб
+  // Сервер ищет эталон и калибрует каждый снимок при загрузке.
   uploadImage: (file: File, group: string, folderPath = '') => {
     const form = new FormData()
     form.append('files', file, file.name)
@@ -109,10 +129,26 @@ export const api = {
 
   deleteImage: (id: string) => send(`/images/${id}`, { method: 'DELETE' }),
 
-  detect: (id: string) => request<ApiImage>(`/images/${id}/detect`, { method: 'POST', body: '{}' }),
+  detectMarker: (id: string, markerSizeMm?: number) =>
+    request<ApiImage>(`/images/${id}/detect`, {
+      method: 'POST',
+      body: JSON.stringify(markerSizeMm ? { marker_size_mm: markerSizeMm } : {}),
+    }),
 
-  setCorners: (id: string, corners: { x: number; y: number }[]) =>
-    request<ApiImage>(`/images/${id}/calibration`, { method: 'PUT', body: JSON.stringify({ corners: pairs(corners) }) }),
+  clearCalibration: (id: string) => request<ApiImage>(`/images/${id}/calibration`, { method: 'DELETE' }),
+
+  setCorners: (id: string, corners: { x: number; y: number }[], markerSizeMm?: number) =>
+    request<ApiImage>(`/images/${id}/calibration`, {
+      method: 'PUT',
+      body: JSON.stringify({ corners: pairs(corners), ...(markerSizeMm ? { marker_size_mm: markerSizeMm } : {}) }),
+    }),
+
+  // Смена только стороны квадратного эталона без перезаписи углов (сохраняет method=auto и субпиксельную точность)
+  setMarkerSize: (id: string, markerSizeMm: number) =>
+    request<ApiImage>(`/images/${id}/calibration`, {
+      method: 'PUT',
+      body: JSON.stringify({ marker_size_mm: markerSizeMm }),
+    }),
 
   // Эталон-отрезок: два конца и сколько это мм
   setSegment: (id: string, seg: { a: { x: number; y: number }; b: { x: number; y: number }; mm: number }) =>

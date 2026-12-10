@@ -1,7 +1,8 @@
 // Вход через Флида ID по Web SDK: https://docs.flida.ru/id/sdk/web
 // «Войти» уводит на страницу Флиды, она возвращает на /flida/oauth2/callback?code=…&state=… (FlidaCallbackPage)
 // SDK сам делает PKCE и меняет код на токены, а сервер по access_token узнаёт у Флиды, кто вошёл
-import { api, type AuthUser } from '@/lib/api'
+import { api, type LoginResult } from '@/lib/api'
+import { workspaceId } from '@/lib/photos'
 
 type TokenResponse = { access_token: string; token_type: string }
 
@@ -80,15 +81,19 @@ export async function startFlidaLogin(clientId: string) {
   }
 }
 
-let finishing: Promise<AuthUser> | null = null
+let finishingKey = ''
+let finishing: Promise<LoginResult> | null = null
 
-// Один раз на загрузку страницы: в StrictMode эффект запускается дважды, а код от Флиды одноразовый
+// Один раз на конкретный возврат от Флиды: в StrictMode эффект запускается дважды, а код одноразовый
 export function finishFlidaLogin(clientId: string) {
-  finishing ??= (async () => {
+  const key = window.location.search
+  if (finishing && finishingKey === key) return finishing
+  finishingKey = key
+  finishing = (async () => {
     try {
       const tokens = await (await createSdk(clientId)).autoAuthorization
       if (!tokens) throw new Error('Флида ID не вернул вход. Нажмите «Войти» ещё раз')
-      return (await api.loginFlida(tokens.access_token)).user
+      return await api.loginFlida(tokens.access_token, workspaceId())
     } catch (e) {
       throw readable(e)
     }

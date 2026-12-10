@@ -18,7 +18,7 @@ from .grid import find_grid
 from .imaging import encode
 from .plane import find_sheet
 from .standardize import annotate, draw_caption, draw_outlines, fmt_num, plan_output, warp
-from .storage import Store, new_id, now_iso
+from .storage import Store, new_id, now_iso, sanitize_filename
 
 VERSION = "1.0.0"
 
@@ -115,13 +115,21 @@ def run_detection(store: Store, image_id: str, polarity: str = "any", marker_siz
         raise bad_input("BAD_POLARITY", "polarity: допустимо 'dark', 'light', 'color' или 'any'")
     bgr = store.load_bgr(image_id)
     det = detect_marker(bgr, polarity=polarity)
-    meta["detection"] = det
+    cal = None
     if auto_calibrate and det["found"]:
-        size = marker_size_mm or (meta.get("calibration") or {}).get("marker_size_mm") or config.DEFAULT_MARKER_MM
-        meta["calibration"] = _calibrate(meta, det["best"]["corners_px"], size, perspective, "auto",
-                                         det["best"]["sigma_px"], candidate_index=0, gray=to_gray(bgr))
+        previous = meta.get("calibration") or {}
+        previous_size = None if previous.get("kind") == "segment" else previous.get("marker_size_mm")
+        size = marker_size_mm or previous_size or config.DEFAULT_MARKER_MM
+        cal = _calibrate(meta, det["best"]["corners_px"], size, perspective, "auto",
+                         det["best"]["sigma_px"], candidate_index=0, gray=to_gray(bgr))
+
+    def _apply(m: dict) -> None:
+        m["detection"] = det
+        if cal is not None:
+            m["calibration"] = cal
+
+    meta, _ = store.modify(image_id, _apply)
     store.clear_cache(image_id)
-    store.save(meta)
     return meta
 
 
@@ -171,9 +179,9 @@ def set_calibration(store: Store, image_id: str, corners=None, candidate_index: 
     if segment is not None or (old_segment and corners is None and candidate_index is None):
         # эталон по отрезку: новый, или тот же отрезок с другой длиной
         seg = segment if segment is not None else old["segment_px"]
-        meta["calibration"] = _calibrate_segment(meta, seg, segment_mm or (old.get("segment_mm") if old_segment else None))
+        cal = _calibrate_segment(meta, seg, segment_mm or (old.get("segment_mm") if old_segment else None))
+        meta, _ = store.modify(image_id, lambda m: m.__setitem__("calibration", cal))
         store.clear_cache(image_id)
-        store.save(meta)
         return meta
     gray = to_gray(store.load_bgr(image_id))
     if corners is not None:
@@ -191,17 +199,14 @@ def set_calibration(store: Store, image_id: str, corners=None, candidate_index: 
                          gray=gray)
     else:
         raise bad_input("NO_CORNERS", "Передайте corners (4 угла) или candidate_index")
-    meta["calibration"] = cal
+    meta, _ = store.modify(image_id, lambda m: m.__setitem__("calibration", cal))
     store.clear_cache(image_id)
-    store.save(meta)
     return meta
 
 
 def reset_calibration(store: Store, image_id: str) -> dict:
-    meta = store.get(image_id)
-    meta["calibration"] = None
+    meta, _ = store.modify(image_id, lambda m: m.__setitem__("calibration", None))
     store.clear_cache(image_id)
-    store.save(meta)
     return meta
 
 
@@ -216,56 +221,64 @@ def _make_record(shape: str, points, ellipse, label: str | None) -> dict:
 
 def add_measurement(store: Store, image_id: str, shape: str, points=None, ellipse=None,
                     label: str | None = None, save: bool = True) -> dict:
-    meta = store.get(image_id)
     rec = _make_record(shape, points, ellipse, label)
     poly, _ = shape_to_polygon(rec["shape"], rec.get("points"), rec.get("ellipse"))
-    _check_inside(meta, poly, "points")
-    view = public(measurement_view(meta, rec))
     if save:
-        meta.setdefault("measurements", []).append(rec)
+        def _append(m: dict) -> dict:
+            _check_inside(m, poly, "points")
+            v = public(measurement_view(m, rec))
+            m.setdefault("measurements", []).append(rec)
+            return v
+
+        _, view = store.modify(image_id, _append)
         store.clear_cache(image_id)
-        store.save(meta)
     else:
+        meta = store.get(image_id)
+        _check_inside(meta, poly, "points")
+        view = public(measurement_view(meta, rec))
         view["id"] = None
     view["saved"] = save
     return view
 
 
 def update_measurement(store: Store, image_id: str, mid: str, **changes) -> dict:
-    meta = store.get(image_id)
-    recs = meta.get("measurements", [])
-    for i, r in enumerate(recs):
-        if r["id"] == mid:
-            break
-    else:
-        raise not_found("Измерение", mid)
-    r = recs[i]
-    if any(changes.get(k) is not None for k in ("shape", "points", "ellipse")):
-        shape = changes.get("shape") or r["shape"]
-        new = _make_record(shape, changes.get("points") if changes.get("points") is not None else r.get("points"),
-                           changes.get("ellipse") if changes.get("ellipse") is not None else r.get("ellipse"),
-                           r.get("label"))
-        new["id"], new["created_at"] = r["id"], r["created_at"]
-        poly, _ = shape_to_polygon(new["shape"], new.get("points"), new.get("ellipse"))
-        _check_inside(meta, poly, "points")
-        r = new
-    if "label" in changes and changes["label"] is not None:
-        r["label"] = changes["label"].strip() or None
-    r["updated_at"] = now_iso()
-    recs[i] = r
+    def _patch(m: dict) -> dict:
+        recs = m.get("measurements", [])
+        for i, r in enumerate(recs):
+            if r["id"] == mid:
+                break
+        else:
+            raise not_found("Измерение", mid)
+        r = recs[i]
+        if any(changes.get(k) is not None for k in ("shape", "points", "ellipse")):
+            shape = changes.get("shape") or r["shape"]
+            new = _make_record(shape, changes.get("points") if changes.get("points") is not None else r.get("points"),
+                               changes.get("ellipse") if changes.get("ellipse") is not None else r.get("ellipse"),
+                               r.get("label"))
+            new["id"], new["created_at"] = r["id"], r["created_at"]
+            poly, _ = shape_to_polygon(new["shape"], new.get("points"), new.get("ellipse"))
+            _check_inside(m, poly, "points")
+            r = new
+        if "label" in changes and changes["label"] is not None:
+            r["label"] = changes["label"].strip() or None
+        r["updated_at"] = now_iso()
+        recs[i] = r
+        return public(measurement_view(m, r))
+
+    _, view = store.modify(image_id, _patch)
     store.clear_cache(image_id)
-    store.save(meta)
-    return public(measurement_view(meta, r))
+    return view
 
 
 def delete_measurement(store: Store, image_id: str, mid: str) -> None:
-    meta = store.get(image_id)
-    before = len(meta.get("measurements", []))
-    meta["measurements"] = [r for r in meta.get("measurements", []) if r["id"] != mid]
-    if len(meta["measurements"]) == before:
-        raise not_found("Измерение", mid)
+    def _delete(m: dict) -> None:
+        before = len(m.get("measurements", []))
+        m["measurements"] = [r for r in m.get("measurements", []) if r["id"] != mid]
+        if len(m["measurements"]) == before:
+            raise not_found("Измерение", mid)
+
+    store.modify(image_id, _delete)
     store.clear_cache(image_id)
-    store.save(meta)
 
 
 # ---------------------------------------------------------------- приведение к масштабу
@@ -301,15 +314,16 @@ def standardized_image(store: Store, image_id: str, px_per_mm: float | None, mod
     return data, info
 
 
-def _select(store: Store, image_ids: list[str] | None, group: str | None) -> list[dict]:
+def _select(store: Store, image_ids: list[str] | None, group: str | None,
+            owner_id: str | None = None, public_only: bool = False) -> list[dict]:
     if image_ids:
         return [store.get(i) for i in image_ids]
     if group:
-        items = store.list(group)
+        items = store.list(group, owner_id=owner_id, public_only=public_only)
         if not items:
             raise AppError("EMPTY_GROUP", f"В группе «{group}» нет фото", 404)
         return items
-    return store.list()
+    return store.list(owner_id=owner_id, public_only=public_only)
 
 
 def _common_target(metas: list[dict], px_per_mm: float | None = None) -> float:
@@ -329,8 +343,8 @@ def _common_target(metas: list[dict], px_per_mm: float | None = None) -> float:
 
 def compare(store: Store, image_ids: list[str] | None = None, group: str | None = None,
             px_per_mm: float | None = None, mode: str = "scale", grid: bool = True,
-            annotate_flag: bool = True) -> dict:
-    metas = _select(store, image_ids, group)
+            annotate_flag: bool = True, owner_id: str | None = None, public_only: bool = False) -> dict:
+    metas = _select(store, image_ids, group, owner_id=owner_id, public_only=public_only)
     if len(metas) < 1:
         raise bad_input("NO_IMAGES", "Выберите хотя бы одно фото")
     missing = [m["filename"] for m in metas if not m.get("calibration")]
@@ -400,9 +414,10 @@ def _local_date(iso: str, tz_minutes: int | None) -> str:
     return t.strftime("%d.%m.%Y %H:%M")
 
 
-def export_rows(store: Store, image_ids: list[str] | None = None, group: str | None = None) -> list[dict]:
+def export_rows(store: Store, image_ids: list[str] | None = None, group: str | None = None,
+                owner_id: str | None = None, public_only: bool = False) -> list[dict]:
     rows = []
-    for m in _select(store, image_ids, group):
+    for m in _select(store, image_ids, group, owner_id=owner_id, public_only=public_only):
         cal = m.get("calibration")
         for r in m.get("measurements", []):
             v = measurement_view(m, r)
@@ -444,25 +459,40 @@ def to_csv(rows: list[dict], sep: str = ";", decimal: str = ",", tz_minutes: int
             digits = {"area_mm2": 1, "area_cm2": 3, "perimeter_mm": 1, "uncertainty_pct": 1, "px_per_mm": 4, "marker_size_mm": 2}.get(key, 3)
             s = f"{v:.{digits}f}"
             return s.replace(".", decimal) if decimal != "." else s
-        return str(v)
+        s = str(v)
+        # Защита от инъекции формул при открытии CSV в Excel
+        if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+            return "'" + s
+        return s
 
     for row in rows:
         wr.writerow([fmt(row[k], k) for k, _ in CSV_COLUMNS])
     return ("﻿" + buf.getvalue()).encode("utf-8")
 
 
+def _safe_zip_stem(filename: str) -> str:
+    clean = sanitize_filename(filename)
+    stem = clean.rsplit(".", 1)[0].strip(". ")
+    return stem or "photo"
+
+
+def _parse_iso(ts: str) -> datetime:
+    t = datetime.fromisoformat(ts)
+    return t if t.tzinfo is not None else t.replace(tzinfo=timezone.utc)
+
+
 def _photo_date(meta: dict) -> str:
     """Дата фото для подписи: последнее изменение области, а без областей — загрузка."""
     times = [r.get("updated_at") or r["created_at"] for r in meta.get("measurements", [])]
-    return max(times, key=datetime.fromisoformat) if times else meta["created_at"]
+    return max(times, key=_parse_iso) if times else meta["created_at"]
 
 
 def export_files(store: Store, image_ids: list[str] | None = None, group: str | None = None,
-                 tz_minutes: int | None = None) -> tuple[bytes, str]:
+                 tz_minutes: int | None = None, owner_id: str | None = None, public_only: bool = False) -> tuple[bytes, str]:
     """«Сохранить файлы»: фото в общем масштабе с контурами эталона и областей и подписью
     «имя файла, площадь, дата» слева внизу, на полосе под фото. Одно фото — JPG, несколько — ZIP.
     Фото без эталона пропускаются."""
-    metas = [m for m in _select(store, image_ids, group) if m.get("calibration")]
+    metas = [m for m in _select(store, image_ids, group, owner_id=owner_id, public_only=public_only) if m.get("calibration")]
     if not metas:
         raise AppError("NOT_CALIBRATED", "Нет фото с эталоном — масштаб применить не к чему", 409)
     target = _common_target(metas)
@@ -480,7 +510,7 @@ def export_files(store: Store, image_ids: list[str] | None = None, group: str | 
             f"Площадь: {fmt_num(sum(areas), 1)} мм²" if areas else "Площадь: —",
             _local_date(_photo_date(m), tz_minutes),
         ])
-        stem = m["filename"].rsplit(".", 1)[0]
+        stem = _safe_zip_stem(m["filename"])
         name, n = f"{stem}.jpg", 2
         while name in used:
             name, n = f"{stem}_{n}.jpg", n + 1
@@ -496,8 +526,9 @@ def export_files(store: Store, image_ids: list[str] | None = None, group: str | 
 
 
 def export_zip(store: Store, image_ids: list[str] | None = None, group: str | None = None,
-               px_per_mm: float | None = None, mode: str = "scale") -> bytes:
-    metas = _select(store, image_ids, group)
+               px_per_mm: float | None = None, mode: str = "scale",
+               owner_id: str | None = None, public_only: bool = False) -> bytes:
+    metas = _select(store, image_ids, group, owner_id=owner_id, public_only=public_only)
     rows = export_rows(store, [m["id"] for m in metas])
     calibrated = [m for m in metas if m.get("calibration")]
     report = {
@@ -515,7 +546,7 @@ def export_zip(store: Store, image_ids: list[str] | None = None, group: str | No
             used = set()
             for it in cmp["items"]:
                 data, _ = standardized_image(store, it["image_id"], cmp["px_per_mm"], mode, grid=True, annotate_flag=True)
-                stem = it["filename"].rsplit(".", 1)[0]
+                stem = _safe_zip_stem(it["filename"])
                 name = f"standardized/{stem}_std.jpg"
                 n = 2
                 while name in used:

@@ -17,7 +17,7 @@ from typing import Iterable, Sequence
 import numpy as np
 
 from . import config
-from .errors import bad_input
+from .errors import AppError, bad_input
 from .pose import ensemble_uncertainty_pct, marker_pose
 
 # ---------------------------------------------------------------- базовое
@@ -41,6 +41,13 @@ def to_points(raw: Iterable, *, min_points: int = 1, max_points: int = 20000, na
 
 def polygon_area(p: np.ndarray) -> float:
     """Площадь многоугольника по формуле шнурка (Гаусса)."""
+    if len(p) == 4:
+        return 0.5 * abs(float(
+            (p[0, 0] * p[1, 1] - p[1, 0] * p[0, 1])
+            + (p[1, 0] * p[2, 1] - p[2, 0] * p[1, 1])
+            + (p[2, 0] * p[3, 1] - p[3, 0] * p[2, 1])
+            + (p[3, 0] * p[0, 1] - p[0, 0] * p[3, 1])
+        ))
     x, y = p[:, 0], p[:, 1]
     return 0.5 * abs(float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
 
@@ -115,16 +122,33 @@ def order_corners(pts: np.ndarray) -> np.ndarray:
 
 
 def quad_sides(c: np.ndarray) -> np.ndarray:
-    return np.array([float(np.hypot(*(c[(i + 1) % 4] - c[i]))) for i in range(4)])
+    x0, y0 = float(c[0, 0]), float(c[0, 1])
+    x1, y1 = float(c[1, 0]), float(c[1, 1])
+    x2, y2 = float(c[2, 0]), float(c[2, 1])
+    x3, y3 = float(c[3, 0]), float(c[3, 1])
+    return np.array((
+        math.hypot(x1 - x0, y1 - y0),
+        math.hypot(x2 - x1, y2 - y1),
+        math.hypot(x3 - x2, y3 - y2),
+        math.hypot(x0 - x3, y0 - y3),
+    ))
 
 
 def quad_angles(c: np.ndarray) -> np.ndarray:
+    x0, y0 = float(c[0, 0]), float(c[0, 1])
+    x1, y1 = float(c[1, 0]), float(c[1, 1])
+    x2, y2 = float(c[2, 0]), float(c[2, 1])
+    x3, y3 = float(c[3, 0]), float(c[3, 1])
+    pts = ((x0, y0), (x1, y1), (x2, y2), (x3, y3))
     out = []
     for i in range(4):
-        a = c[i - 1] - c[i]
-        b = c[(i + 1) % 4] - c[i]
-        cosv = np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-12)
-        out.append(math.degrees(math.acos(max(-1.0, min(1.0, cosv)))))
+        px, py = pts[i - 1]
+        cx, cy = pts[i]
+        nx, ny = pts[(i + 1) & 3]
+        ax, ay = px - cx, py - cy
+        bx, by = nx - cx, ny - cy
+        cosv = (ax * bx + ay * by) / (math.hypot(ax, ay) * math.hypot(bx, by) + 1e-12)
+        out.append(math.degrees(math.acos(-1.0 if cosv < -1.0 else (1.0 if cosv > 1.0 else cosv))))
     return np.array(out)
 
 
@@ -162,7 +186,10 @@ def fit_homography(src: np.ndarray, dst: np.ndarray) -> np.ndarray:
         A.append([x, y, 1, 0, 0, 0, -u * x, -u * y])
         A.append([0, 0, 0, x, y, 1, -v * x, -v * y])
         bvec += [u, v]
-    h = np.linalg.solve(np.array(A, dtype=np.float64), np.array(bvec, dtype=np.float64))
+    try:
+        h = np.linalg.solve(np.array(A, dtype=np.float64), np.array(bvec, dtype=np.float64))
+    except np.linalg.LinAlgError:
+        raise bad_input("BAD_GEOMETRY", "Не удалось построить перспективное преобразование — проверьте углы эталона")
     return np.append(h, 1.0).reshape(3, 3)
 
 
@@ -194,8 +221,8 @@ def build_calibration(
 ) -> dict:
     """Калибровка по 4 углам эталона. Возвращает всё, что нужно для измерений.
     plane — лист бумаги под эталоном (plane.find_sheet): его края дают перспективу точнее эталона."""
-    if not (0.5 <= marker_size_mm <= 1000):
-        raise bad_input("BAD_MARKER_SIZE", "Сторона эталона должна быть от 0,5 до 1000 мм")
+    if not math.isfinite(marker_size_mm) or not (0.5 <= marker_size_mm <= 10000):
+        raise bad_input("BAD_MARKER_SIZE", "Сторона эталона должна быть от 0,5 до 10 000 мм")
     if perspective not in ("auto", "on", "off"):
         raise bad_input("BAD_PERSPECTIVE", "perspective: допустимо 'auto', 'on' или 'off'")
     c = to_points(corners_px, min_points=4, max_points=4, name="corners")
@@ -463,6 +490,8 @@ def shape_to_polygon(shape: str, points=None, ellipse: dict | None = None) -> tu
             ang = float(ellipse.get("angle_deg", 0.0))
         except (KeyError, TypeError, ValueError):
             raise bad_input("BAD_ELLIPSE", "Эллипс: нужны числа cx, cy, rx, ry (и при желании angle_deg)")
+        if not all(math.isfinite(v) for v in (cx, cy, rx, ry, ang)):
+            raise bad_input("BAD_ELLIPSE", "Эллипс: параметры должны быть конечными числами")
         if rx < 1 or ry < 1:
             raise bad_input("ZERO_AREA", "Эллипс: радиусы слишком малы")
         poly = ellipse_polygon(cx, cy, rx, ry, ang)
@@ -477,11 +506,19 @@ def measure_polygon(cal: dict, poly_px: np.ndarray) -> dict:
     """Площадь и периметр фигуры в мм по калибровке."""
     A = np.array(cal["affine"])
     Hm = np.array(cal["homography"])
-    pa = apply_transform(A, poly_px)
-    ph = apply_transform(Hm, poly_px)
-    area_aff = polygon_area(pa)
-    area_hom = polygon_area(ph)
     use_p = cal["perspective_used"]
+    pa = apply_transform(A, poly_px)
+    area_aff = polygon_area(pa)
+    if use_p:
+        ph = apply_transform(Hm, poly_px)
+        area_hom = polygon_area(ph)
+    else:
+        try:
+            ph = apply_transform(Hm, poly_px)
+            area_hom = polygon_area(ph)
+        except AppError:
+            ph = pa
+            area_hom = None
     pm = ph if use_p else pa
     area = area_hom if use_p else area_aff
     perim = polygon_perimeter(pm)

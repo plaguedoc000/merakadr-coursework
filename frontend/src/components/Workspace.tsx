@@ -1,16 +1,21 @@
-import { useId, type CSSProperties, type ReactNode, type Ref } from 'react'
-import type { Tool } from '@/lib/types'
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react'
+import { AlertTriangle, Redo2, Ruler, Trash2, Undo2, Wand2, X } from 'lucide-react'
+import type { Tool, Warning } from '@/lib/types'
 import { useMobile } from '@/lib/useMobile'
 import { cn } from '@/lib/utils'
 
 // Каркас «Лаборатории»: слева инструменты, в центре фото, справа список фото.
-// Правая панель живёт на уровне страницы, поэтому при смене фото её прокрутка не сбрасывается.
-// На телефоне столбиком на весь экран: фото, под ним лента миниатюр, в самом низу инструменты
-export function Shell({ panel, children }: { panel: ReactNode; children: ReactNode }) {
+// При hideRail (режим сравнения) левая колонка скрывается, отдавая ширину сравниваемым снимкам.
+export function Shell({ panel, hideRail = false, children }: { panel: ReactNode; hideRail?: boolean; children: ReactNode }) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col lg:grid lg:grid-cols-[88px_minmax(0,1fr)_400px] lg:overflow-hidden">
+    <div
+      className={cn(
+        'flex min-h-0 flex-1 flex-col lg:grid lg:overflow-hidden',
+        hideRail ? 'lg:grid-cols-[minmax(0,1fr)_380px]' : 'lg:grid-cols-[90px_minmax(0,1fr)_380px]',
+      )}
+    >
       {children}
-      <aside className="order-2 flex max-h-[38dvh] shrink-0 flex-col gap-4 overflow-y-auto border-t border-lab-sky/20 bg-[rgb(4_5_15/.62)] px-3 py-2 lg:order-none lg:max-h-none lg:min-h-0 lg:border-t-0 lg:border-l lg:px-[26px] lg:py-5">
+      <aside className="order-2 flex max-h-[38dvh] shrink-0 flex-col gap-3.5 overflow-y-auto border-t border-lab-sky/20 bg-[rgb(4_5_15/.62)] px-3 py-2 lg:order-none lg:max-h-none lg:min-h-0 lg:border-t-0 lg:border-l lg:px-5 lg:py-4">
         {panel}
       </aside>
     </div>
@@ -18,43 +23,76 @@ export function Shell({ panel, children }: { panel: ReactNode; children: ReactNo
 }
 
 // Левая колонка с инструментами и середина с фото — внутри Shell
-export default function Workspace({ rail, children }: { rail: ReactNode; children: ReactNode }) {
+export default function Workspace({ rail, hideRail = false, children }: { rail?: ReactNode; hideRail?: boolean; children: ReactNode }) {
   return (
     <>
-      <nav
-        aria-label="Инструменты"
-        className="order-3 flex shrink-0 items-center gap-1 border-t border-lab-sky/20 px-2 pt-1.5 pb-[max(6px,env(safe-area-inset-bottom))] lg:order-none lg:flex-col lg:gap-1.5 lg:overflow-visible lg:border-t-0 lg:border-r lg:px-0 lg:py-5"
-      >
-        {rail}
-      </nav>
-      <section className="order-1 flex min-h-0 min-w-0 flex-1 flex-col gap-1.5 px-2 pt-1.5 pb-1.5 lg:order-none lg:gap-3 lg:px-3.5 lg:pt-[22px] lg:pb-[18px]">{children}</section>
+      {!hideRail && rail && (
+        <nav
+          aria-label="Инструменты"
+          className="order-3 flex shrink-0 items-center gap-1 border-t border-lab-sky/20 px-2 pt-1.5 pb-[max(6px,env(safe-area-inset-bottom))] lg:order-none lg:flex-col lg:gap-1.5 lg:overflow-visible lg:border-t-0 lg:border-r lg:px-0 lg:py-[clamp(8px,calc(100dvh_-_680px),16px)] lg:[--rail-tool-height:clamp(40px,calc((100dvh_-_260px)/8),50px)]"
+        >
+          {rail}
+        </nav>
+      )}
+      <section className="order-1 flex min-h-0 min-w-0 flex-1 flex-col gap-1.5 px-2 pt-1.5 pb-1.5 lg:order-none lg:gap-2.5 lg:px-3.5 lg:pt-4 lg:pb-3.5">
+        {children}
+      </section>
     </>
   )
 }
 
 const TONES = {
-  blue: { color: '#5170FF', bg: 'rgba(81,112,255,.18)', glow: '0 0 22px rgba(81,112,255,.55)' },
-  red: { color: '#E01E3C', bg: 'rgba(224,30,60,.18)', glow: '0 0 22px rgba(224,30,60,.55)' },
+  blue: { color: '#5170FF', bg: 'rgba(81,112,255,.18)', glow: '0 0 20px rgba(81,112,255,.5)' },
+  red: { color: '#E01E3C', bg: 'rgba(224,30,60,.18)', glow: '0 0 20px rgba(224,30,60,.5)' },
+  sky: { color: '#6495ED', bg: 'rgba(100,149,237,.18)', glow: '0 0 18px rgba(100,149,237,.45)' },
+  neutral: { color: '#C7D2F8', bg: 'rgba(199,210,248,.14)', glow: '0 0 16px rgba(199,210,248,.3)' },
 }
 
-// Значок инструмента — квадратик 18×18 с рамкой: пунктир, круг, клякса и т. п.
-// borderWidth — например '0 2px': только боковые засечки, как у значка отрезка |—|.
-// Фигуру сложнее рамки (стрелку, линейку) рисуем svg — он красится цветом кнопки
-type Icon = { style: 'dashed' | 'solid'; radius: string; fill?: string; borderWidth?: string } | { svg: ReactNode }
+// Унифицированные векторные иконки (единая толщина штриха 1.85 px в гармонии с lucide-react)
+const ICON_SQUARE = (
+  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" className="size-full" aria-hidden="true">
+    <rect x="4" y="4" width="12" height="12" strokeDasharray="3 2" />
+    <circle cx="4" cy="4" r="1.6" fill="currentColor" stroke="none" />
+    <circle cx="16" cy="4" r="1.6" fill="currentColor" stroke="none" />
+    <circle cx="16" cy="16" r="1.6" fill="currentColor" stroke="none" />
+    <circle cx="4" cy="16" r="1.6" fill="currentColor" stroke="none" />
+  </svg>
+)
+
+const ICON_SEGMENT = (
+  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" className="size-full" aria-hidden="true">
+    <path d="M3 5v10M17 5v10M3 10h14" />
+    <circle cx="3" cy="10" r="1.5" fill="currentColor" stroke="none" />
+    <circle cx="17" cy="10" r="1.5" fill="currentColor" stroke="none" />
+  </svg>
+)
+
+const ICON_POLYGON = (
+  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinejoin="round" className="size-full" aria-hidden="true">
+    <polygon points="5,4 15,3 17,12 11,17 3,13" strokeDasharray="3 1.8" />
+    <circle cx="5" cy="4" r="1.7" fill="currentColor" stroke="none" />
+    <circle cx="15" cy="3" r="1.7" fill="currentColor" stroke="none" />
+    <circle cx="17" cy="12" r="1.7" fill="currentColor" stroke="none" />
+    <circle cx="11" cy="17" r="1.7" fill="currentColor" stroke="none" />
+    <circle cx="3" cy="13" r="1.7" fill="currentColor" stroke="none" />
+  </svg>
+)
+
+export const UNDO_ARROW = <Undo2 className="size-full" strokeWidth={1.9} aria-hidden="true" />
+export const REDO_ARROW = <Redo2 className="size-full" strokeWidth={1.9} aria-hidden="true" />
 
 type RailButtonProps = {
   label: string
-  hotkey: string
+  hotkey?: string
   tone: keyof typeof TONES
-  icon: Icon
+  icon: ReactNode
   onClick?: () => void
   active?: boolean
   disabled?: boolean
   title?: string
 }
 
-// Тёмная подсказка справа от кнопки при наведении — вместо белой браузерной.
-// Обёртка ловит наведение и на бледной (выключенной) кнопке
+// Тёмная подсказка справа от кнопки при наведении или фокусе
 export function Tip({ id, head, hotkey, text, children }: { id?: string; head: string; hotkey?: string; text: string; children: ReactNode }) {
   return (
     <div className="group/tip relative flex shrink-0">
@@ -62,19 +100,18 @@ export function Tip({ id, head, hotkey, text, children }: { id?: string; head: s
       <div
         id={id}
         role="tooltip"
-        className="pointer-events-none invisible absolute top-1/2 left-full z-50 ml-3 w-max max-w-[260px] -translate-y-1/2 border border-[#3549A6] bg-[#0A0D22] px-3 py-2 opacity-0 shadow-[0_8px_30px_rgba(4,5,15,.9),0_0_20px_rgba(53,73,166,.3)] transition-opacity group-hover/tip:visible group-hover/tip:opacity-100 group-hover/tip:delay-150 group-has-[:focus-visible]/tip:visible group-has-[:focus-visible]/tip:opacity-100"
+        className="pointer-events-none invisible absolute top-1/2 left-full z-50 ml-3 w-max max-w-[270px] -translate-y-1/2 border border-[#3549A6] bg-[#0A0D22] px-3 py-2 opacity-0 shadow-[0_8px_30px_rgba(4,5,15,.92),0_0_20px_rgba(53,73,166,.3)] transition-opacity group-hover/tip:visible group-hover/tip:opacity-100 group-hover/tip:delay-150 group-has-[:focus-visible]/tip:visible group-has-[:focus-visible]/tip:opacity-100"
       >
-        <div className="mb-1 flex items-center gap-2 font-mono text-[11px] tracking-[.1em] text-white">
+        <div className="mb-1 flex items-center gap-2 font-mono text-[11px] font-semibold tracking-[.08em] text-white">
           {head}
-          {hotkey && <span className="border border-lab-sky/50 px-1 text-[10px] text-lab-text/75">{hotkey}</span>}
+          {hotkey && <span className="border border-lab-sky/50 px-1 text-[10px] font-medium text-lab-text/80">{hotkey}</span>}
         </div>
-        <div className="text-[12.5px] leading-[1.4] text-lab-text/80">{text}</div>
+        <div className="text-[12.5px] leading-[1.4] text-lab-text/85">{text}</div>
       </div>
     </div>
   )
 }
 
-// Кнопка инструмента — квадрат 50×50, все одинаковые: значок, подпись и буква горячей клавиши в углу
 export function RailButton({ label, hotkey, tone, icon, onClick, active, disabled, title }: RailButtonProps) {
   const t = TONES[tone]
   const tipId = useId()
@@ -85,34 +122,24 @@ export function RailButton({ label, hotkey, tone, icon, onClick, active, disable
       disabled={disabled}
       aria-pressed={active}
       aria-describedby={title ? tipId : undefined}
-      className="relative flex size-[50px] shrink-0 flex-col items-center justify-center gap-1.5 border pt-1 text-lab-text outline-none focus-visible:ring-2 focus-visible:ring-lab-blue disabled:cursor-default disabled:opacity-30"
+      className="relative flex h-[var(--rail-tool-height,48px)] w-[62px] shrink-0 flex-col items-center justify-center gap-1 border pt-1 text-lab-text transition-colors outline-none hover:bg-white/[.04] focus-visible:ring-2 focus-visible:ring-lab-blue disabled:cursor-default disabled:opacity-45 [@media(max-height:740px)]:gap-0.5 [@media(max-height:740px)]:pt-0"
       style={{
-        borderColor: active ? t.color : 'rgba(100,149,237,.25)',
+        borderColor: active ? t.color : 'rgba(100,149,237,.26)',
         background: active ? t.bg : 'transparent',
         boxShadow: active ? t.glow : 'none',
       }}
     >
-      {'svg' in icon ? (
-        <span className="flex size-4 shrink-0" style={{ color: t.color }}>
-          {icon.svg}
-        </span>
-      ) : (
-        <span
-          className="size-4 shrink-0 border-2"
-          style={{
-            borderStyle: icon.style,
-            borderColor: t.color,
-            borderRadius: icon.radius,
-            borderWidth: icon.borderWidth,
-            background: icon.fill ?? 'transparent',
-          }}
-        />
-      )}
-      <span className="font-mono text-[8.5px] font-medium">{label}</span>
-      {/* значок сдвинут вниз (pt-1), чтобы «DEL» в углу его не задевал */}
-      <span className="absolute top-[3px] right-[3px] font-mono text-[7.5px] leading-none font-medium text-lab-text/45">
-        {hotkey}
+      <span className="flex size-[17px] shrink-0 items-center justify-center" style={{ color: t.color }}>
+        {icon}
       </span>
+      <span className="text-center font-mono text-[9.5px] leading-none font-medium tracking-[.01em] whitespace-pre-line uppercase">
+        {label}
+      </span>
+      {hotkey && (
+        <span className="absolute top-[2px] right-[3px] font-mono text-[8px] leading-none font-medium text-lab-text/55">
+          {hotkey}
+        </span>
+      )}
     </button>
   )
   return title ? (
@@ -126,153 +153,185 @@ export function RailButton({ label, hotkey, tone, icon, onClick, active, disable
 
 type ToolRailProps = {
   tool?: Tool | null
-  mask?: boolean
   canUndo?: boolean
+  canRedo?: boolean
   canDelete?: boolean
   zoom?: number
   disabled?: boolean
   onTool?: (tool: Tool) => void
   onUndo?: () => void
+  onRedo?: () => void
   onDelete?: () => void
-  onMask?: () => void
   onZoom?: (step: 1 | -1) => void
-  // какой эталон открывает кнопка «Эталон» на телефоне: тот, что уже стоит на фото
+  onZoomReset?: () => void
   refTool?: 'marker' | 'segment'
 }
 
-// «Назад» — изогнутая стрелка отмены ↶
-export const UNDO_ARROW = (
-  <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="2" className="size-full" aria-hidden="true">
-    <path d="M6.5 2.5 2.5 6.5l4 4" />
-    <path d="M3 6.5h8a4.5 4.5 0 0 1 0 9H7" />
-  </svg>
-)
-
-// «Линейка» — планка с делениями: средняя риска длиннее
-const RULER = (
-  <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="2" className="size-full" aria-hidden="true">
-    <rect x="1" y="5" width="16" height="8" />
-    <path d="M5 6v3M9 6v4.5M13 6v3" strokeWidth="1.5" />
-  </svg>
-)
-
-const CROSS = 'linear-gradient(45deg,transparent 42%,#E01E3C 42%,#E01E3C 58%,transparent 58%),linear-gradient(-45deg,transparent 42%,#E01E3C 42%,#E01E3C 58%,transparent 58%)'
-
-// Панель инструментов слева (на телефоне — внизу, см. MobileTools). Без фото все кнопки бледные и не нажимаются
 export function ToolRail(props: ToolRailProps) {
   const mobile = useMobile()
   return mobile ? <MobileTools {...props} /> : <DesktopRail {...props} />
 }
 
-function DesktopRail({ tool = null, mask, canUndo, canDelete, zoom = 1, disabled, onTool, onUndo, onDelete, onMask, onZoom }: ToolRailProps) {
+function RailDivider() {
+  return <div className="my-0.5 h-px w-[46px] shrink-0 bg-lab-sky/20" aria-hidden="true" />
+}
+
+function DesktopRail({
+  tool = null,
+  canUndo,
+  canRedo,
+  canDelete,
+  zoom = 1,
+  disabled,
+  onTool,
+  onUndo,
+  onRedo,
+  onDelete,
+  onZoom,
+  onZoomReset,
+}: ToolRailProps) {
   return (
     <>
-      {/* Эталон — квадрат 1×1 см или отрезок известной длины. На компьютере кнопки друг под другом, на телефоне — рядом */}
-      <div className={cn('flex shrink-0 flex-col items-center', disabled && 'opacity-30')}>
-        <span className="pb-0.5 font-mono text-[8px] font-medium tracking-[.12em] text-lab-text/45">ЭТАЛОН</span>
+      {/* Группа 1: Калибровка масштаба (эталон) — без двойного opacity на обёртке */}
+      <div className="flex shrink-0 flex-col items-center">
+        <span className={cn('pb-0.5 font-mono text-[8.5px] font-semibold tracking-[.12em] text-lab-sky/75', disabled && 'opacity-45')}>
+          ЭТАЛОН
+        </span>
         <div className="flex gap-1.5 lg:flex-col">
           <RailButton
             label="КВАДРАТ"
             hotkey="E"
             tone="blue"
-            icon={{ style: 'dashed', radius: '2px' }}
+            icon={ICON_SQUARE}
             active={tool === 'marker'}
             disabled={disabled}
             onClick={() => onTool?.('marker')}
-            title="Квадрат 1×1 см на фото. Подвиньте уголки синей рамки на углы квадрата. Рамки нет — щёлкните 4 угла квадрата"
+            title="Квадратный эталон любого размера (по умолчанию 10 мм). Задайте сторону и поправьте 4 угла рамки"
           />
           <RailButton
             label="ОТРЕЗОК"
             hotkey="S"
             tone="blue"
-            icon={{ style: 'solid', radius: '0', borderWidth: '0 2px', fill: 'linear-gradient(transparent 42%,#5170FF 42%,#5170FF 58%,transparent 58%)' }}
+            icon={ICON_SEGMENT}
             active={tool === 'segment'}
             disabled={disabled}
             onClick={() => onTool?.('segment')}
-            title="Протяните линию по предмету известной длины (например, по шкале линейки на фото) и введите её длину в мм"
+            title="Калибровка по линейке: протяните линию по предмету известной длины и введите её длину в мм"
           />
         </div>
       </div>
-      <RailButton
-        label="ОБЛАСТЬ"
-        hotkey="A"
-        tone="red"
-        icon={{ style: 'dashed', radius: '50%' }}
-        active={tool === 'area'}
-        disabled={disabled}
-        onClick={() => onTool?.('area')}
-        title="Щёлкайте по краю объекта точка за точкой. Замкнуть — щелчок по первой точке или Enter"
-      />
-      <RailButton
-        label="АВТО"
-        hotkey="W"
-        tone="red"
-        icon={{ style: 'dashed', radius: '50%', fill: 'radial-gradient(circle,#E01E3C 32%,transparent 36%)' }}
-        active={tool === 'auto'}
-        disabled={disabled}
-        onClick={() => onTool?.('auto')}
-        title="Щёлкните внутри объекта — контур найдётся сам. Shift+щелчок — добавить к выбранной области"
-      />
-      <RailButton
-        label="УДАЛИТЬ"
-        hotkey="DEL"
-        tone="red"
-        icon={{ style: 'solid', radius: '2px', fill: CROSS }}
-        disabled={disabled || !canDelete}
-        onClick={onDelete}
-        title="Удалить выбранную область"
-      />
-      <RailButton
-        label="НАЗАД"
-        hotkey="P"
-        tone="red"
-        icon={{ svg: UNDO_ARROW }}
-        disabled={disabled || !canUndo}
-        onClick={onUndo}
-        title="Отменить последнее действие. Ещё можно Ctrl+Z"
-      />
-      <RailButton
-        label="МАСКА"
-        hotkey="M"
-        tone="red"
-        icon={{ style: 'solid', radius: '2px', fill: 'rgba(224,30,60,.55)' }}
-        active={mask}
-        disabled={disabled}
-        onClick={onMask}
-        title="Залить области цветом"
-      />
+
+      <RailDivider />
+
+      {/* Группа 2: Выделение области */}
+      <div className="flex shrink-0 flex-col items-center">
+        <span className={cn('pb-0.5 font-mono text-[8.5px] font-semibold tracking-[.12em] text-lab-red/80', disabled && 'opacity-45')}>
+          КОНТУР
+        </span>
+        <div className="flex gap-1.5 lg:flex-col">
+          <RailButton
+            label="АВТО"
+            hotkey="W"
+            tone="red"
+            icon={<Wand2 className="size-full" strokeWidth={1.85} aria-hidden="true" />}
+            active={tool === 'auto'}
+            disabled={disabled}
+            onClick={() => onTool?.('auto')}
+            title="Автообводка по клику внутри объекта"
+          />
+          <RailButton
+            label="ОБЛАСТЬ"
+            hotkey="A"
+            tone="red"
+            icon={ICON_POLYGON}
+            active={tool === 'area'}
+            disabled={disabled}
+            onClick={() => onTool?.('area')}
+            title="Ручной многоугольник по точкам. Замкнуть — щелчок по первой точке или Enter. Двойной клик по точке удаляет её"
+          />
+          <RailButton
+            label="УДАЛИТЬ"
+            hotkey="DEL"
+            tone="red"
+            icon={<Trash2 className="size-full" strokeWidth={1.85} aria-hidden="true" />}
+            disabled={disabled || !canDelete}
+            onClick={onDelete}
+            title="Удалить выбранную область (Delete / Backspace)"
+          />
+        </div>
+      </div>
+
+      <RailDivider />
+
+      {/* Группа 3: История, вид и измерение */}
+      <div className="flex w-[62px] shrink-0 gap-1">
+        <Tip head="ОТМЕНИТЬ" hotkey="Ctrl+Z" text="Отменить последнее изменение эталона или контура">
+          <button
+            type="button"
+            onClick={onUndo}
+            disabled={disabled || !canUndo}
+            aria-label="Отменить последнее действие"
+            className="flex h-8 w-[29px] items-center justify-center border border-lab-sky/26 text-lab-text/85 transition-colors outline-none hover:border-lab-sky/55 hover:bg-white/[.05] hover:text-white focus-visible:ring-2 focus-visible:ring-lab-blue disabled:cursor-default disabled:opacity-35"
+          >
+            <span className="flex size-3.5">{UNDO_ARROW}</span>
+          </button>
+        </Tip>
+        <Tip head="ПОВТОРИТЬ" hotkey="Ctrl+Y" text="Вернуть отменённое действие (также Ctrl+Shift+Z)">
+          <button
+            type="button"
+            onClick={onRedo}
+            disabled={disabled || !canRedo}
+            aria-label="Повторить отменённое действие"
+            className="flex h-8 w-[29px] items-center justify-center border border-lab-sky/26 text-lab-text/85 transition-colors outline-none hover:border-lab-sky/55 hover:bg-white/[.05] hover:text-white focus-visible:ring-2 focus-visible:ring-lab-blue disabled:cursor-default disabled:opacity-35"
+          >
+            <span className="flex size-3.5">{REDO_ARROW}</span>
+          </button>
+        </Tip>
+      </div>
+
       <RailButton
         label="ЛИНЕЙКА"
         hotkey="R"
-        tone="blue"
-        icon={{ svg: RULER }}
+        tone="sky"
+        icon={<Ruler className="size-full" strokeWidth={1.85} aria-hidden="true" />}
         active={tool === 'ruler'}
         disabled={disabled}
         onClick={() => onTool?.('ruler')}
-        title="Протяните линию — покажет расстояние в сантиметрах"
+        title="Измерить линейное расстояние на фото в мм и см (Esc — убрать линию)"
       />
+
       <span className="lg:flex-1" />
-      <Tip head="МАСШТАБ" text="Ctrl (⌘) + колесо мыши. При увеличении фото двигается правой кнопкой мыши">
+
+      <Tip head="ПРИБЛИЖЕНИЕ" text="Ctrl (⌘) + колесо мыши. Двигать увеличенное фото — Пробел + ЛКМ или правой кнопкой. Нажмите на %, чтобы вернуть 100%">
         <div
           className={cn(
-            'flex shrink-0 items-center border border-lab-sky/25 font-mono text-xs font-medium lg:w-[50px] lg:flex-col',
-            disabled && 'pointer-events-none opacity-30',
+            'flex shrink-0 items-center border border-lab-sky/28 font-mono text-xs font-medium lg:w-[62px] lg:flex-col',
+            disabled && 'pointer-events-none opacity-45',
           )}
         >
           <button
             type="button"
             onClick={() => onZoom?.(1)}
             aria-label="Крупнее"
-            className="flex h-9 w-9 items-center justify-center text-lg hover:bg-lab-blue/15 lg:w-full"
+            className="flex h-8 w-8 items-center justify-center text-base hover:bg-lab-blue/15 lg:w-full [@media(max-height:680px)]:h-7"
           >
             +
           </button>
-          <div className="flex h-9 items-center px-1 text-[11px] text-lab-text/75 lg:h-7">{Math.round(zoom * 100)}%</div>
+          <button
+            type="button"
+            onClick={() => onZoomReset?.()}
+            disabled={zoom === 1}
+            title="Сбросить приближение до 100%"
+            aria-label={`Текущее приближение ${Math.round(zoom * 100)}%, нажмите для сброса до 100%`}
+            className="flex h-7 w-full items-center justify-center border-y border-lab-sky/18 px-1 text-[11px] text-lab-text/80 transition-colors hover:bg-lab-blue/15 hover:text-white disabled:cursor-default disabled:hover:bg-transparent disabled:hover:text-lab-text/80 [@media(max-height:680px)]:h-6"
+          >
+            {Math.round(zoom * 100)}%
+          </button>
           <button
             type="button"
             onClick={() => onZoom?.(-1)}
             aria-label="Мельче"
-            className="flex h-9 w-9 items-center justify-center text-lg hover:bg-lab-blue/15 lg:w-full"
+            className="flex h-8 w-8 items-center justify-center text-base hover:bg-lab-blue/15 lg:w-full [@media(max-height:680px)]:h-7"
           >
             −
           </button>
@@ -282,7 +341,6 @@ function DesktopRail({ tool = null, mask, canUndo, canDelete, zoom = 1, disabled
   )
 }
 
-// Кнопка нижней панели на телефоне: 56 px в высоту, значок и подпись, без букв горячих клавиш
 function ToolButton({ label, tone, icon, active, disabled, onClick }: Omit<RailButtonProps, 'hotkey' | 'title'>) {
   const t = TONES[tone]
   return (
@@ -291,38 +349,29 @@ function ToolButton({ label, tone, icon, active, disabled, onClick }: Omit<RailB
       onClick={onClick}
       disabled={disabled}
       aria-pressed={active}
-      className="flex h-14 min-w-0 flex-1 touch-manipulation flex-col items-center justify-center gap-1.5 border text-lab-text outline-none [-webkit-tap-highlight-color:transparent] disabled:opacity-30"
+      className="flex h-14 min-w-0 flex-1 touch-manipulation flex-col items-center justify-center gap-1.5 border text-lab-text outline-none [-webkit-tap-highlight-color:transparent] disabled:opacity-45"
       style={{
-        borderColor: active ? t.color : 'rgba(100,149,237,.2)',
+        borderColor: active ? t.color : 'rgba(100,149,237,.22)',
         background: active ? t.bg : 'transparent',
         boxShadow: active ? t.glow : 'none',
       }}
     >
-      {'svg' in icon ? (
-        <span className="flex size-5 shrink-0" style={{ color: t.color }}>
-          {icon.svg}
-        </span>
-      ) : (
-        <span
-          className="size-5 border-2"
-          style={{ borderStyle: icon.style, borderColor: t.color, borderRadius: icon.radius, borderWidth: icon.borderWidth, background: icon.fill ?? 'transparent' }}
-        />
-      )}
+      <span className="flex size-5 shrink-0 items-center justify-center" style={{ color: t.color }}>
+        {icon}
+      </span>
       <span className="font-mono text-[10px] font-medium tracking-[.04em]">{label}</span>
     </button>
   )
 }
 
-// Нижняя панель на телефоне — пять крупных кнопок под большой палец. «Эталон» открывает квадрат или отрезок
-// (переключаются в строке над фото), «Назад» и «Удалить» тоже там. Масштаб — двумя пальцами
-function MobileTools({ tool = null, mask, disabled, onTool, onMask, refTool = 'marker' }: ToolRailProps) {
+function MobileTools({ tool = null, disabled, onTool, refTool = 'marker' }: ToolRailProps) {
   const reference = tool === 'marker' || tool === 'segment'
   return (
     <>
       <ToolButton
         label="ЭТАЛОН"
         tone="blue"
-        icon={{ style: 'dashed', radius: '2px' }}
+        icon={refTool === 'segment' ? ICON_SEGMENT : ICON_SQUARE}
         active={reference}
         disabled={disabled}
         onClick={() => onTool?.(reference ? tool : refTool)}
@@ -330,7 +379,7 @@ function MobileTools({ tool = null, mask, disabled, onTool, onMask, refTool = 'm
       <ToolButton
         label="АВТО"
         tone="red"
-        icon={{ style: 'dashed', radius: '50%', fill: 'radial-gradient(circle,#E01E3C 32%,transparent 36%)' }}
+        icon={<Wand2 className="size-full" strokeWidth={1.9} aria-hidden="true" />}
         active={tool === 'auto'}
         disabled={disabled}
         onClick={() => onTool?.('auto')}
@@ -338,34 +387,30 @@ function MobileTools({ tool = null, mask, disabled, onTool, onMask, refTool = 'm
       <ToolButton
         label="ОБЛАСТЬ"
         tone="red"
-        icon={{ style: 'dashed', radius: '50%' }}
+        icon={ICON_POLYGON}
         active={tool === 'area'}
         disabled={disabled}
         onClick={() => onTool?.('area')}
       />
-      <ToolButton label="ЛИНЕЙКА" tone="blue" icon={{ svg: RULER }} active={tool === 'ruler'} disabled={disabled} onClick={() => onTool?.('ruler')} />
       <ToolButton
-        label="МАСКА"
-        tone="red"
-        icon={{ style: 'solid', radius: '2px', fill: 'rgba(224,30,60,.55)' }}
-        active={mask}
+        label="ЛИНЕЙКА"
+        tone="sky"
+        icon={<Ruler className="size-full" strokeWidth={1.9} aria-hidden="true" />}
+        active={tool === 'ruler'}
         disabled={disabled}
-        onClick={onMask}
+        onClick={() => onTool?.('ruler')}
       />
     </>
   )
 }
 
-// Рамка с фото: тёмное поле с сеткой 24 px и уголками — слева синие, справа красные
 export function StageFrame({ children, className, style, ref }: { children?: ReactNode; className?: string; style?: CSSProperties; ref?: Ref<HTMLDivElement> }) {
   const corner = 'pointer-events-none absolute size-[26px]'
   return (
     <div
       ref={ref}
       className={cn(
-        // рамка занимает всё свободное место: на телефоне — между шапкой и лентой миниатюр,
-        // на компьютере — до строки «ПЛОЩАДЬ», а та прижата к низу окна
-        'lab-stage relative min-h-0 flex-1 overflow-hidden border border-lab-sky/18 lg:min-h-[300px]',
+        'lab-stage relative min-h-0 flex-1 overflow-hidden border border-lab-sky/18 lg:min-h-[260px]',
         className,
       )}
       style={style}
@@ -379,7 +424,6 @@ export function StageFrame({ children, className, style, ref }: { children?: Rea
   )
 }
 
-// Полоса «сканирования» поверх фото, пока сервер его обрабатывает
 export function Scan() {
   return (
     <div className="pointer-events-none absolute inset-0 overflow-hidden">
@@ -391,27 +435,134 @@ export function Scan() {
   )
 }
 
-// Строка над фото: имя файла и отметка, что фото приведено к общему масштабу
-export function StageTitle({ name, normed }: { name: string; normed?: boolean }) {
+export function StageTitle({
+  name,
+  normed,
+  squareLabel,
+  onEditSquare,
+}: {
+  name: string
+  normed?: boolean
+  squareLabel?: string | null
+  onEditSquare?: () => void
+}) {
   return (
-    <div className="flex h-6 shrink-0 items-center gap-3.5 font-mono text-[11px] font-medium text-lab-text/70 lg:h-7 lg:text-xs">
+    <div className="flex min-h-6 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] font-medium text-lab-text/75 lg:min-h-7 lg:text-xs">
       <span className="min-w-0 truncate text-lab-text">{name}</span>
-      {normed && <span className="shrink-0 bg-lab-blue px-2 py-[3px] text-[11px] text-white">ПРИВЕДЕНО К МАСШТАБУ</span>}
+      {normed && <span className="shrink-0 bg-lab-blue px-2 py-[2px] text-[10.5px] font-semibold text-white">ОДИН МАСШТАБ</span>}
+      {squareLabel && onEditSquare && (
+        <button
+          type="button"
+          onClick={onEditSquare}
+          title="Задан нестандартный размер квадрата-эталона — нажмите, чтобы изменить"
+          className="shrink-0 border border-lab-blue/55 bg-lab-blue/14 px-2 py-[2px] text-[10.5px] font-medium text-[#9BB8FF] transition-colors hover:border-lab-blue hover:bg-lab-blue/25 hover:text-white"
+        >
+          квадрат {squareLabel}
+        </button>
+      )}
     </div>
   )
 }
 
-// Строка под фото: «ПЛОЩАДЬ  S = 1551,0 мм²»
-export function AreaRow({ value }: { value: string }) {
+export type AreaRowProps = {
+  value: string
+  cm2?: string | null
+  errorPct?: string | null
+  missingMarker?: boolean
+  warnings?: Warning[]
+}
+
+// Строка результата под фото: только площадь (мм² и см²), погрешность ±% и замечания при наличии проблем
+export function AreaRow({
+  value,
+  cm2,
+  errorPct,
+  missingMarker,
+  warnings = [],
+}: AreaRowProps) {
+  const [warnOpen, setWarnOpen] = useState(false)
+  const boxRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!warnOpen) return
+    const onDown = (e: PointerEvent) => !boxRef.current?.contains(e.target as Node) && setWarnOpen(false)
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setWarnOpen(false)
+    document.addEventListener('pointerdown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [warnOpen])
+
   return (
-    <div className="relative hidden h-8 shrink-0 items-center font-mono font-medium text-lab-text/75 lg:flex">
-      <div className="text-base tracking-[.14em] text-[#E8ECFA8C]">ПЛОЩАДЬ</div>
+    <div className="hidden min-h-10 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 font-mono lg:flex">
+      <span className="text-xs font-semibold tracking-[.16em] text-lab-text/80">ПЛОЩАДЬ</span>
       <div
-        className="pointer-events-none absolute top-[-3px] left-[101px] border border-lab-red bg-lab-bg px-3 py-2 text-[15px] font-semibold whitespace-nowrap text-white shadow-[0_0_20px_rgba(224,30,60,.5)]"
+        className="flex items-baseline gap-2.5 border border-lab-red bg-[#070918] px-3.5 py-1.5 whitespace-nowrap shadow-[0_0_20px_rgba(224,30,60,.4)]"
         aria-live="polite"
       >
-        S = {value} мм²
+        <span className="text-[17px] leading-tight font-semibold text-white tabular-nums">S = {value} мм²</span>
+        {cm2 && <span className="text-[13.5px] font-medium text-lab-text/85 tabular-nums">{cm2} см²</span>}
+        {errorPct && (
+          <span
+            className="border-l border-lab-sky/30 pl-2.5 text-[13px] font-semibold text-[#94B8FF] tabular-nums"
+            title="Расчётная погрешность измерения площади (1σ) с учётом размера эталона и перспективы"
+          >
+            ±{errorPct}%
+          </span>
+        )}
       </div>
+
+      {(missingMarker || warnings.length > 0) && (
+        <div className="ml-auto flex items-center gap-2">
+          {missingMarker && (
+            <span className="flex items-center gap-1.5 border border-lab-warn/70 bg-lab-warn/15 px-3 py-1.5 text-xs font-medium text-lab-warn">
+              <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+              Эталон не найден
+            </span>
+          )}
+
+          {warnings.length > 0 && (
+            <div ref={boxRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setWarnOpen((v) => !v)}
+                aria-expanded={warnOpen}
+                className="flex items-center gap-1.5 border border-lab-warn/75 bg-lab-warn/16 px-3 py-1.5 text-xs font-semibold text-lab-warn transition-colors outline-none hover:bg-lab-warn/25 focus-visible:ring-2 focus-visible:ring-lab-warn"
+              >
+                <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>{warnings.length === 1 ? 'Замечание' : `Замечания (${warnings.length})`}</span>
+              </button>
+              {warnOpen && (
+                <div className="absolute right-0 bottom-full z-50 mb-2 w-80 border border-lab-warn/65 bg-[#0A0D22] p-3.5 shadow-[0_12px_36px_rgba(4,5,15,.95),0_0_24px_rgba(245,165,36,.22)]">
+                  <div className="mb-2 flex items-center justify-between border-b border-lab-warn/25 pb-1.5">
+                    <span className="flex items-center gap-1.5 text-xs font-semibold tracking-[.06em] text-lab-warn uppercase">
+                      <AlertTriangle className="size-3.5" aria-hidden="true" />
+                      Контроль точности
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setWarnOpen(false)}
+                      aria-label="Закрыть предупреждения"
+                      className="text-lab-text/70 hover:text-white"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  </div>
+                  <ul className="flex flex-col gap-2 text-[12.5px] leading-relaxed text-lab-text/90">
+                    {warnings.map((w) => (
+                      <li key={w.code} className="border-l-2 border-lab-warn/75 pl-2.5">
+                        {w.message}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   )
 }

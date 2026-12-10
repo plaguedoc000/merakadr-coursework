@@ -59,11 +59,16 @@ def _lines(gray: np.ndarray) -> tuple[list[np.ndarray], list[np.ndarray]]:
         vx, vy, x0, y0 = cv2.fitLine(q.astype(np.float32), cv2.DIST_HUBER, 0, 0.01, 0.01).ravel()
         if np.sqrt(np.mean(((q[:, 0] - x0) * vy - (q[:, 1] - y0) * vx) ** 2)) > 0.6:
             continue  # не прямая
-        line = np.array([vx, vy, x0 / s, y0 / s])
+        if s < 1:
+            line = np.array([vx, vy, (x0 + 0.5) / s - 0.5, (y0 + 0.5) / s - 0.5])
+            end_pair = (np.array([q[0], q[-1]]) + 0.5) / s - 0.5
+        else:
+            line = np.array([vx, vy, x0, y0])
+            end_pair = np.array([q[0], q[-1]])
         if any(_same(line, l, 3 / s) for l in lines):
             continue
         lines.append(line)
-        ends.append(np.array([q[0], q[-1]]) / s)
+        ends.append(end_pair)
     return lines, ends
 
 
@@ -85,18 +90,26 @@ def _family(lines: list[np.ndarray], ends: list[np.ndarray], free: list[int]) ->
     mid = np.array([ends[k].mean(axis=0) for k in free])
     d = np.array([lines[k][:2] for k in free])
     best: list[int] = []
-    for a in range(len(free)):
-        for b in range(a + 1, len(free)):
-            v = np.cross(L[a], L[b])
-            if abs(v[2]) < 1e-9 * np.linalg.norm(v):
-                to_v = np.tile(v[:2] / np.linalg.norm(v[:2]), (len(free), 1))  # точка схода на бесконечности
-            else:
-                to_v = v[:2] / v[2] - mid
-                to_v /= np.linalg.norm(to_v, axis=1, keepdims=True) + 1e-12
-            sin = np.abs(d[:, 0] * to_v[:, 1] - d[:, 1] * to_v[:, 0])
-            inl = np.nonzero(sin < math.sin(math.radians(VP_TOL_DEG)))[0]
-            if len(inl) > len(best):
-                best = list(inl)
+    sin_tol = math.sin(math.radians(VP_TOL_DEG))
+    n_free = len(free)
+    for a in range(n_free - 1):
+        # Векторный расчёт всех точек схода пары (a, b) для b > a
+        V = np.cross(L[a], L[a + 1:])  # (m, 3)
+        v_norm = np.linalg.norm(V, axis=1)
+        at_inf = np.abs(V[:, 2]) < 1e-9 * v_norm
+        # Конечные точки схода: (m, 2) -> векторы от mid (n_free, 2) к каждой v: (m, n_free, 2)
+        safe_z = np.where(at_inf, 1.0, V[:, 2])
+        vp_xy = V[:, :2] / safe_z[:, None]
+        inf_dir = V[:, :2] / (np.linalg.norm(V[:, :2], axis=1, keepdims=True) + 1e-12)
+        to_v = vp_xy[:, None, :] - mid[None, :, :]
+        to_v /= np.linalg.norm(to_v, axis=2, keepdims=True) + 1e-12
+        if at_inf.any():
+            to_v[at_inf] = inf_dir[at_inf, None, :]
+        sin_all = np.abs(d[None, :, 0] * to_v[:, :, 1] - d[None, :, 1] * to_v[:, :, 0])
+        counts = np.sum(sin_all < sin_tol, axis=1)
+        j_max = int(np.argmax(counts))
+        if int(counts[j_max]) > len(best):
+            best = list(np.nonzero(sin_all[j_max] < sin_tol)[0])
     if len(best) < 2:
         return None, []
     _, _, vt = np.linalg.svd(L[best])

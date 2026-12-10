@@ -1,54 +1,96 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { AlertTriangle, Check, RotateCcw, ScanSearch } from 'lucide-react'
 import { toast } from 'sonner'
 import ImageStage, { MAX_ZOOM, type Line, type Norm } from '@/components/ImageStage'
-import Workspace, { AreaRow, StageTitle, ToolRail, UNDO_ARROW } from '@/components/Workspace'
+import Workspace, { AreaRow, REDO_ARROW, StageTitle, ToolRail, UNDO_ARROW } from '@/components/Workspace'
 import { api } from '@/lib/api'
 import { fmt } from '@/lib/format'
-import { orderQuad, segmentQuad, selfIntersects } from '@/lib/geometry'
-import { totalsOf } from '@/lib/measure'
-import { newId } from '@/lib/photos'
-import type { Area, Photo, Pt, Segment, Tool } from '@/lib/types'
+import { isConvex, MARKER_MM, orderQuad, segmentQuad, selfIntersects, sides } from '@/lib/geometry'
+import {
+  formatSquareInput,
+  formatSquareMm,
+  parseSquareSizeInput,
+  roundSquareMm,
+  SQUARE_MAX_MM,
+  SQUARE_MIN_MM,
+  SQUARE_PRESETS,
+  type SquareUnit,
+} from '@/lib/markerSize'
+import { pointsSig, scaleOf, squareSizeMmOf, totalsOf } from '@/lib/measure'
+import { newId, scaleFromServer } from '@/lib/photos'
+import type { Area, Photo, Pt, Segment, Tool, Warning } from '@/lib/types'
 import { useMobile } from '@/lib/useMobile'
 import { cn } from '@/lib/utils'
 
-type Snapshot = Pick<Photo, 'marker' | 'segment' | 'markerSource' | 'areas'>
+type Snapshot = Pick<Photo, 'marker' | 'segment' | 'markerSizeMm' | 'markerSource' | 'areas'> & { draft: Pt[] }
 
 type Props = {
   photo: Photo
   norm: Norm | null
   picking: boolean
+  otherSquareSizes?: number[]
+  onApplySquareSizeToFolder?: (mm: number) => void
   onChange: (fn: (p: Photo) => Partial<Photo>) => void
 }
 
-// шаги кнопок «+» и «−»; колесом с Ctrl (⌘) масштаб меняется плавно
 const ZOOMS = [1, 1.5, 2, 3, 4, 6, MAX_ZOOM]
 
-// Рабочий экран одного фото: эталон, области (многоугольник по точкам или «Авто»), линейка и зум
-export default function Editor({ photo, norm, picking, onChange }: Props) {
-  // по умолчанию ни один инструмент не выбран
+export default function Editor({ photo, norm, picking, otherSquareSizes = [], onApplySquareSizeToFolder, onChange }: Props) {
   const [tool, setTool] = useState<Tool | null>(null)
-  const [mask, setMask] = useState(false)
   const [zoom, setZoom] = useState(1)
   const [history, setHistory] = useState<Snapshot[]>([])
+  const [future, setFuture] = useState<Snapshot[]>([])
   const [markerDraft, setMarkerDraft] = useState<Pt[]>([])
-  // многоугольник, который сейчас рисуется в «Области»
   const [draft, setDraft] = useState<Pt[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [ruler, setRuler] = useState<Line | null>(null)
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
   const mobile = useMobile()
-  // «Авто» на телефоне: новая область или добавить к выбранной — вместо Shift+щелчка на компьютере
-  const [addMode, setAddMode] = useState(false)
 
-  // выбранная область; если её убрали «Назад», выбора просто нет
-  const selected = photo.areas.find((a) => a.id === selectedId) ?? null
-  // удалить можно выбранную область, а если область одна — её
-  const toDelete = selected ?? (photo.areas.length === 1 ? photo.areas[0] : null)
+  const sqMm = squareSizeMmOf(photo)
+  const [sizeUnit, setSizeUnit] = useState<SquareUnit>('mm')
+  const sizeUnitRef = useRef<SquareUnit>(sizeUnit)
+  sizeUnitRef.current = sizeUnit
+  const [sizeInput, setSizeInput] = useState(() => formatSquareInput(sqMm, 'mm'))
+  const [sizeError, setSizeError] = useState<string | null>(null)
 
-  // «Назад» возвращает эталон и области к состоянию до последнего действия
+  useEffect(() => {
+    setSizeInput(formatSquareInput(sqMm, sizeUnitRef.current))
+    setSizeError(null)
+  }, [sqMm])
+
+  const closedAreas = photo.areas.filter((a) => a.closed)
+  const selected = closedAreas.find((a) => a.id === selectedId) ?? null
+  const toDelete = selected ?? (closedAreas.length === 1 ? closedAreas[0] : null)
+
+  function currentSnapshot(): Snapshot {
+    return {
+      marker: photo.marker,
+      segment: photo.segment,
+      markerSizeMm: photo.markerSizeMm,
+      markerSource: photo.markerSource,
+      areas: photo.areas,
+      draft,
+    }
+  }
+
   function remember() {
-    const snap: Snapshot = { marker: photo.marker, segment: photo.segment, markerSource: photo.markerSource, areas: photo.areas }
+    const snap = currentSnapshot()
     setHistory((h) => [...h.slice(-49), snap])
+    setFuture([])
+  }
+
+  function applySnapshot(snap: Snapshot) {
+    setMarkerDraft([])
+    setDraft(snap.draft)
+    onChange(() => ({
+      marker: snap.marker,
+      segment: snap.segment,
+      markerSizeMm: snap.markerSizeMm,
+      markerSource: snap.markerSource,
+      areas: snap.areas,
+    }))
   }
 
   function undo() {
@@ -56,14 +98,25 @@ export default function Editor({ photo, norm, picking, onChange }: Props) {
       setDraft((d) => d.slice(0, -1))
       return
     }
+    if (markerDraft.length) {
+      setMarkerDraft((d) => d.slice(0, -1))
+      return
+    }
     const last = history[history.length - 1]
     if (!last) return
+    setFuture((f) => [...f.slice(-49), currentSnapshot()])
     setHistory((h) => h.slice(0, -1))
-    setMarkerDraft([])
-    onChange(() => last)
+    applySnapshot(last)
   }
 
-  // Новые области; replaceId — область, которую они заменяют (объединение в «Авто»)
+  function redo() {
+    const next = future[future.length - 1]
+    if (!next) return
+    setHistory((h) => [...h.slice(-49), currentSnapshot()])
+    setFuture((f) => f.slice(0, -1))
+    applySnapshot(next)
+  }
+
   function addAreas(polys: Pt[][], replaceId?: string) {
     const ok = polys.filter((p) => p.length >= 3 && !selfIntersects(p))
     if (!ok.length) {
@@ -85,15 +138,21 @@ export default function Editor({ photo, norm, picking, onChange }: Props) {
     if (addAreas([draft])) setDraft([])
   }
 
+  function cancelDraft() {
+    if (!draft.length) return
+    remember()
+    setDraft([])
+  }
+
   function draftPoint(p: Pt) {
     setDraft((d) => [...d, p])
     setSelectedId(null)
   }
 
-  // «Авто»: щелчок внутри объекта — сервер сам находит его контур. С Shift — объединяем с выбранной областью
   async function wand(p: Pt, add: boolean) {
-    if (!photo.serverId) return
+    if (!photo.serverId || busyRef.current) return
     const target = add ? selected : null
+    busyRef.current = true
     setBusy(true)
     try {
       const res = await api.autocontour(photo.serverId, p, target ? [target.points] : undefined)
@@ -105,39 +164,154 @@ export default function Editor({ photo, norm, picking, onChange }: Props) {
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Не удалось найти контур. Обведите объект в «Области»')
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
 
-  function deleteArea() {
-    if (!toDelete) {
-      if (photo.areas.length) toast.error('Выберите область, которую нужно удалить: щёлкните по ней')
+  async function redetectMarker() {
+    if (!photo.serverId || busyRef.current) return
+    const parsed = parseSquareSizeInput(sizeInput, sizeUnit)
+    const targetMm = parsed.ok ? parsed.mm : sqMm
+    busyRef.current = true
+    setBusy(true)
+    try {
+      const img = await api.detectMarker(photo.serverId, targetMm)
+      const next = scaleFromServer(img)
+      if (!next.marker) {
+        toast.warning('Автопоиск не нашёл квадрат — поставьте 4 угла вручную или используйте «Отрезок»')
+        return
+      }
+      remember()
+      setMarkerDraft([])
+      const nextSig = next.server?.sig ?? null
+      const measByPts = new Map(
+        img.measurements
+          .filter((m) => m.shape === 'polygon' && m.points && m.area_mm2 != null)
+          .map((m) => [pointsSig(m.points!.map(([x, y]) => ({ x, y }))), m]),
+      )
+      onChange((ph) => ({
+        ...next,
+        areas: ph.areas.map((a) => {
+          if (!a.closed || !nextSig) return { ...a, server: null }
+          const pSig = pointsSig(a.points)
+          const m = measByPts.get(pSig)
+          return m
+            ? {
+                ...a,
+                server: {
+                  sig: `${nextSig}|${pSig}`,
+                  areaMm2: m.area_mm2!,
+                  perimeterMm: m.perimeter_mm ?? 0,
+                  uncertaintyPct: m.uncertainty_pct ?? 0,
+                  warnings: m.warnings,
+                },
+              }
+            : { ...a, server: null }
+        }),
+      }))
+      toast.success('Эталон найден автоматически')
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Не удалось запустить автопоиск эталона')
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }
+
+  function clearMarkerForRedraw() {
+    remember()
+    setMarkerDraft([])
+    onChange(() => ({ marker: null, segment: null, markerSource: null, server: null }))
+    setTool('marker')
+  }
+
+  function setSquareSize(mm: number) {
+    const rounded = roundSquareMm(mm)
+    if (!Number.isFinite(rounded) || rounded < SQUARE_MIN_MM || rounded > SQUARE_MAX_MM) return
+    setSizeError(null)
+    setSizeInput(formatSquareInput(rounded, sizeUnit))
+    if (rounded === sqMm) return
+    remember()
+    onChange(() => ({ markerSizeMm: rounded }))
+  }
+
+  function switchSizeUnit(nextUnit: SquareUnit) {
+    if (nextUnit === sizeUnit) return
+    const parsed = parseSquareSizeInput(sizeInput, sizeUnit)
+    const baseMm = parsed.ok ? parsed.mm : sqMm
+    setSizeUnit(nextUnit)
+    setSizeInput(formatSquareInput(baseMm, nextUnit))
+    setSizeError(null)
+  }
+
+  function commitSquareSize(revertOnError = false): boolean {
+    const parsed = parseSquareSizeInput(sizeInput, sizeUnit)
+    if (!parsed.ok) {
+      if (revertOnError) {
+        if (sizeInput.trim() !== '') toast.error(parsed.error, { id: 'square-size-err' })
+        setSizeInput(formatSquareInput(sqMm, sizeUnit))
+        setSizeError(null)
+      } else {
+        setSizeError(parsed.error)
+        toast.error(parsed.error, { id: 'square-size-err' })
+      }
+      return false
+    }
+    setSquareSize(parsed.mm)
+    return true
+  }
+
+  function submitSquareSize(e: FormEvent) {
+    e.preventDefault()
+    if (commitSquareSize(false)) {
+      ;(document.activeElement as HTMLElement | null)?.blur?.()
+    }
+  }
+
+  function applySquareSizeToFolder() {
+    const parsed = parseSquareSizeInput(sizeInput, sizeUnit)
+    if (!parsed.ok) {
+      setSizeError(parsed.error)
+      toast.error(parsed.error, { id: 'square-size-err' })
+      return
+    }
+    if (parsed.mm !== sqMm) setSquareSize(parsed.mm)
+    onApplySquareSizeToFolder?.(parsed.mm)
+  }
+
+  function deleteAreaById(id?: string | null) {
+    const victim = id ? closedAreas.find((a) => a.id === id) : toDelete
+    if (!victim) {
+      if (closedAreas.length) toast.error('Выберите область, которую нужно удалить: щёлкните по ней')
       return
     }
     remember()
-    onChange((ph) => ({ areas: ph.areas.filter((a) => a.id !== toDelete.id) }))
-    setSelectedId(null)
+    onChange((ph) => ({ areas: ph.areas.filter((a) => a.id !== victim.id) }))
+    if (selectedId === victim.id) setSelectedId(null)
   }
 
-  // Эталон вручную: четыре щелчка по углам квадрата
   function markerPoint(p: Pt) {
     const next = [...markerDraft, p]
     if (next.length < 4) {
       setMarkerDraft(next)
       return
     }
+    const ordered = orderQuad(next)
+    if (!isConvex(ordered) || Math.min(...sides(ordered)) < 4) {
+      toast.error('Углы эталона должны образовывать выпуклый квадрат (сторона не меньше 4 пикс.)')
+      return
+    }
     remember()
-    onChange(() => ({ marker: orderQuad(next), segment: null, markerSource: 'manual' }))
+    onChange(() => ({ marker: ordered, segment: null, markerSource: 'manual' }))
     setMarkerDraft([])
     setTool(null)
   }
 
-  // Эталон-отрезок: вместо квадрата — отрезок известной длины (например, по шкале линейки на фото)
   function setSegment(seg: Segment) {
     onChange(() => ({ segment: seg, marker: segmentQuad(seg), markerSource: 'manual' }))
   }
 
-  // «Отрезок»: протянутая линия становится эталоном указанной длины
   function rulerToSegment(mm: number) {
     if (!ruler) return
     if (Math.hypot(ruler.b.x - ruler.a.x, ruler.b.y - ruler.a.y) < 4) {
@@ -155,19 +329,44 @@ export default function Editor({ photo, norm, picking, onChange }: Props) {
     setSegment({ ...photo.segment, mm })
   }
 
-  function movePoint(areaId: string, i: number, p: Pt) {
-    onChange((ph) => ({ areas: ph.areas.map((a) => (a.id === areaId ? { ...a, points: a.points.map((q, j) => (j === i ? p : q)) } : a)) }))
+  function movePoint(areaId: string, i: number, p: Pt, nextPoints?: Pt[]) {
+    onChange((ph) => ({
+      areas: ph.areas.map((a) =>
+        a.id === areaId ? { ...a, points: nextPoints ?? a.points.map((q, j) => (j === i ? p : q)) } : a,
+      ),
+    }))
+  }
+
+  function insertPoint(areaId: string, afterIndex: number, p: Pt) {
+    remember()
+    onChange((ph) => ({
+      areas: ph.areas.map((a) => {
+        if (a.id !== areaId) return a
+        const next = [...a.points]
+        next.splice(afterIndex + 1, 0, p)
+        return { ...a, points: next }
+      }),
+    }))
+  }
+
+  function deletePoint(areaId: string, index: number) {
+    const target = photo.areas.find((a) => a.id === areaId)
+    if (!target || target.points.length <= 3) {
+      toast.info('В контуре должно остаться не меньше 3 точек')
+      return
+    }
+    remember()
+    onChange((ph) => ({
+      areas: ph.areas.map((a) => (a.id === areaId ? { ...a, points: a.points.filter((_, j) => j !== index) } : a)),
+    }))
   }
 
   function switchTool(next: Tool | null) {
-    // ушли из «Области» посреди рисования: 3+ точки — замыкаем, иначе бросаем
     if (next !== 'area' && draft.length) {
       if (draft.length >= 3) closeDraft()
-      else setDraft([])
+      else cancelDraft()
     }
     setTool(next)
-    if (next !== 'auto') setAddMode(false)
-    // линия линейки или черновик отрезка не переносятся в другой инструмент
     setRuler(null)
     if (next !== 'marker') setMarkerDraft([])
   }
@@ -178,97 +377,364 @@ export default function Editor({ photo, norm, picking, onChange }: Props) {
     )
   }
 
-  // Горячие клавиши, как подписаны на кнопках; русская раскладка тоже работает
-  useEffect(() => {
-    function onKey(e: KeyboardEvent) {
-      if ((e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]')) return
-      const key = e.key.toLowerCase()
-      if ((key === 'z' || key === 'я') && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault()
-        undo()
-        return
-      }
-      if (e.metaKey || e.ctrlKey || e.altKey) return
-      if (key === 'escape') {
-        if (draft.length) setDraft([])
-        else if (selected) setSelectedId(null)
-        else if (!picking) switchTool(null)
-        return
-      }
-      const actions: Record<string, () => void> = {
-        e: () => switchTool('marker'),
-        у: () => switchTool('marker'),
-        s: () => switchTool('segment'),
-        ы: () => switchTool('segment'),
-        a: () => switchTool('area'),
-        ф: () => switchTool('area'),
-        w: () => switchTool('auto'),
-        ц: () => switchTool('auto'),
-        p: undo,
-        з: undo,
-        m: () => setMask((v) => !v),
-        ь: () => setMask((v) => !v),
-        r: () => switchTool('ruler'),
-        к: () => switchTool('ruler'),
-        '+': () => zoomBy(1),
-        '=': () => zoomBy(1),
-        '-': () => zoomBy(-1),
-        ...(draft.length ? { enter: closeDraft } : {}),
-        delete: () => (draft.length ? undo() : deleteArea()),
-        backspace: () => (draft.length ? undo() : deleteArea()),
-      }
-      const action = actions[key]
-      if (!action) return
+  const keyHandler = useRef<(e: KeyboardEvent) => void>(() => {})
+  keyHandler.current = (e: KeyboardEvent) => {
+    if ((e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]')) return
+    const key = e.key.toLowerCase()
+    if ((key === 'z' || key === 'я') && (e.metaKey || e.ctrlKey)) {
       e.preventDefault()
-      action()
+      if (e.shiftKey) redo()
+      else undo()
+      return
     }
+    if ((key === 'y' || key === 'н') && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault()
+      redo()
+      return
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return
+    if (key === 'escape') {
+      if (draft.length) cancelDraft()
+      else if (markerDraft.length) setMarkerDraft([])
+      else if (ruler) setRuler(null)
+      else if (selected) setSelectedId(null)
+      else if (!picking) switchTool(null)
+      return
+    }
+    const actions: Record<string, () => void> = {
+      e: () => switchTool('marker'),
+      у: () => switchTool('marker'),
+      s: () => switchTool('segment'),
+      ы: () => switchTool('segment'),
+      a: () => switchTool('area'),
+      ф: () => switchTool('area'),
+      w: () => switchTool('auto'),
+      ц: () => switchTool('auto'),
+      p: undo,
+      з: undo,
+      r: () => switchTool('ruler'),
+      к: () => switchTool('ruler'),
+      '+': () => zoomBy(1),
+      '=': () => zoomBy(1),
+      '-': () => zoomBy(-1),
+      ...(draft.length ? { enter: closeDraft } : {}),
+      delete: () => (draft.length || markerDraft.length ? undo() : deleteAreaById()),
+      backspace: () => (draft.length || markerDraft.length ? undo() : deleteAreaById()),
+    }
+    const action = actions[key]
+    if (!action) return
+    e.preventDefault()
+    action()
+  }
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => keyHandler.current(e)
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  })
+  }, [])
 
+  const scale = scaleOf(photo)
   const totals = totalsOf(photo)
-  const area = photo.marker && totals.count ? fmt(totals.mm2, 1) : '—'
-  const canUndo = history.length > 0 || draft.length > 0
+  const hasArea = !!photo.marker && totals.count > 0
+  const area = hasArea ? fmt(totals.mm2, 1) : '—'
+  const areaCm2 = hasArea ? fmt(totals.mm2 / 100, 2) : null
+  const errorPct = hasArea && totals.errorPct > 0 ? fmt(totals.errorPct, 1) : null
 
-  // Телефон: подсказка к инструменту — что сделать пальцем дальше
-  let hint: string
-  if (tool === 'marker') hint = markerDraft.length ? `Угол ${markerDraft.length + 1} из 4` : photo.marker && !photo.segment ? 'Тяните уголки рамки' : 'Нажмите 4 угла квадрата'
-  else if (tool === 'segment') hint = photo.segment ? 'Тяните концы или исправьте мм' : 'Протяните линию по шкале'
-  else if (tool === 'auto') hint = addMode ? (selected ? 'Нажмите, что добавить' : 'Нажмите на объект') : 'Нажмите на объект'
-  else if (tool === 'area') hint = draft.length ? `Точек: ${draft.length}` : 'Ставьте точки по краю'
-  else if (tool === 'ruler') hint = 'Протяните линию'
-  else hint = photo.marker ? 'Два пальца — приблизить и сдвинуть' : 'Эталон не найден — нажмите «Эталон»'
+  const allWarningsMap = new Map<string, Warning>()
+  for (const w of scale?.warnings ?? []) allWarningsMap.set(w.code, w)
+  for (const w of totals.warnings) allWarningsMap.set(w.code, w)
+  const allWarnings = [...allWarningsMap.values()]
+
+  const parsedLive = parseSquareSizeInput(sizeInput, sizeUnit)
+  const sizeDirty = !parsedLive.ok || parsedLive.mm !== sqMm
+  const targetSqMm = parsedLive.ok ? parsedLive.mm : sqMm
+  const isCustomSize = !SQUARE_PRESETS.includes(sqMm as (typeof SQUARE_PRESETS)[number])
+  const otherDiffCount = otherSquareSizes.filter((mm) => mm !== targetSqMm).length
+  const customSquareLabel =
+    tool !== 'marker' && photo.marker && !photo.segment && sqMm !== MARKER_MM ? formatSquareMm(sqMm) : null
+
+  const canUndo = history.length > 0 || draft.length > 0 || markerDraft.length > 0
+  const canRedo = future.length > 0
+
+  // Контекстная панель на десктопе показывается только тогда, когда реально нужны кнопки действий
+  const showDesktopBar =
+    (!photo.marker && !tool) ||
+    tool === 'marker' ||
+    (tool === 'area' && draft.length > 0) ||
+    (tool === 'ruler' && !!ruler)
+
+  let mobileHint = ''
+  if (tool === 'marker') {
+    mobileHint = markerDraft.length ? `Угол ${markerDraft.length + 1} из 4` : 'Тяните уголки рамки'
+  } else if (tool === 'segment') {
+    mobileHint = photo.segment ? 'Тяните концы отрезка' : 'Протяните линию по шкале'
+  } else if (tool === 'auto') {
+    mobileHint = 'Нажмите внутри объекта'
+  } else if (tool === 'area') {
+    mobileHint = draft.length ? `Точек: ${draft.length}` : 'Ставьте точки по краю'
+  } else if (tool === 'ruler') {
+    mobileHint = 'Протяните линию на фото'
+  } else if (!photo.marker) {
+    mobileHint = 'Эталон не найден'
+  }
+
+  const squareControls = (compact: boolean) => (
+    <>
+      {!compact && <span className="text-lab-text/80">Сторона:</span>}
+      <div className="flex items-center gap-1">
+        {SQUARE_PRESETS.map((mm) => (
+          <button
+            key={mm}
+            type="button"
+            onPointerDown={(e) => e.preventDefault()}
+            onClick={() => setSquareSize(mm)}
+            aria-pressed={sqMm === mm}
+            title={`Квадрат ${mm}×${mm} мм${mm === MARKER_MM ? ' (по умолчанию)' : ''}`}
+            className={cn(
+              'h-7 border font-semibold transition-colors',
+              compact ? 'px-1.5 text-[11px]' : 'px-2 text-[11px]',
+              sqMm === mm
+                ? 'border-lab-blue bg-lab-blue text-white'
+                : 'border-lab-sky/35 text-lab-text/85 hover:border-lab-sky hover:text-white',
+            )}
+          >
+            {compact
+              ? sizeUnit === 'cm'
+                ? mm / 10
+                : mm
+              : sizeUnit === 'cm'
+                ? `${mm / 10} см`
+                : `${mm} мм`}
+          </button>
+        ))}
+      </div>
+
+      <form
+        onSubmit={submitSquareSize}
+        className={cn(
+          'flex h-7 items-center border bg-[#060817] transition-colors',
+          sizeError
+            ? 'border-lab-red shadow-[0_0_10px_rgba(224,30,60,.35)]'
+            : isCustomSize
+              ? 'border-lab-blue shadow-[0_0_10px_rgba(81,112,255,.3)]'
+              : 'border-lab-sky/40 focus-within:border-lab-blue',
+        )}
+        title={sizeError ?? 'Произвольная сторона квадрата (от 0,5 до 10 000 мм)'}
+      >
+        <input
+          value={sizeInput}
+          onChange={(e) => {
+            setSizeInput(e.target.value)
+            if (sizeError) setSizeError(null)
+          }}
+          onBlur={() => commitSquareSize(true)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.preventDefault()
+              e.stopPropagation()
+              setSizeInput(formatSquareInput(sqMm, sizeUnit))
+              setSizeError(null)
+              e.currentTarget.blur()
+            }
+          }}
+          inputMode="decimal"
+          aria-label={`Сторона квадрата, ${sizeUnit === 'cm' ? 'см' : 'мм'}`}
+          placeholder={sizeUnit === 'cm' ? '1' : '10'}
+          className={cn(
+            'h-full bg-transparent text-right text-[11.5px] font-semibold text-white tabular-nums outline-none placeholder:text-lab-text/35',
+            compact ? 'w-[50px] px-1.5' : 'w-[62px] px-2',
+          )}
+        />
+        <div className="flex h-full border-l border-lab-sky/25">
+          {(['mm', 'cm'] as const).map((u) => (
+            <button
+              key={u}
+              type="button"
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={() => switchSizeUnit(u)}
+              aria-pressed={sizeUnit === u}
+              className={cn(
+                'flex h-full items-center px-1.5 text-[10.5px] font-semibold transition-colors',
+                sizeUnit === u ? 'bg-lab-blue/35 text-white' : 'text-lab-text/60 hover:text-white',
+              )}
+            >
+              {u === 'mm' ? 'мм' : 'см'}
+            </button>
+          ))}
+        </div>
+        {sizeDirty && (
+          <button
+            type="submit"
+            onPointerDown={(e) => e.preventDefault()}
+            aria-label="Применить сторону квадрата"
+            className="flex h-full items-center border-l border-lab-blue bg-lab-blue px-2 text-[10.5px] font-semibold text-white hover:brightness-110"
+          >
+            {compact ? <Check className="size-3.5" aria-hidden="true" /> : 'OK'}
+          </button>
+        )}
+      </form>
+
+      {otherDiffCount > 0 && onApplySquareSizeToFolder && (
+        <button
+          type="button"
+          onPointerDown={(e) => e.preventDefault()}
+          onClick={applySquareSizeToFolder}
+          title={`Применить сторону ${formatSquareMm(targetSqMm)} ко всем фото с квадратным эталоном в этой папке`}
+          className={cn(
+            'h-7 border border-lab-sky/40 bg-lab-blue/12 font-medium text-[#9BB8FF] transition-colors hover:border-lab-blue hover:bg-lab-blue/25 hover:text-white',
+            compact ? 'px-2 text-[10.5px]' : 'px-2.5 text-[11px]',
+          )}
+        >
+          Ко всем ({otherDiffCount + 1})
+        </button>
+      )}
+
+      {!compact && markerDraft.length > 0 && <span className="ml-1 font-medium text-white">Угол {markerDraft.length + 1} из 4</span>}
+
+      <div className="ml-auto flex items-center gap-1.5">
+        {photo.marker && !photo.segment && (
+          <button
+            type="button"
+            onClick={clearMarkerForRedraw}
+            aria-label="Перерисовать квадрат"
+            title="Перерисовать квадрат заново"
+            className={cn(
+              'flex h-7 items-center border border-lab-sky/40 text-[11px] font-medium text-lab-text hover:border-lab-blue hover:text-white',
+              compact ? 'w-7 justify-center' : 'gap-1.5 px-2.5',
+            )}
+          >
+            <RotateCcw className="size-3.5" aria-hidden="true" />
+            {!compact && 'Перерисовать'}
+          </button>
+        )}
+        {photo.serverId && (
+          <button
+            type="button"
+            onClick={() => void redetectMarker()}
+            disabled={busy}
+            aria-label="Автопоиск эталона"
+            title="Найти квадрат автоматически"
+            className={cn(
+              'flex h-7 items-center border border-lab-blue/70 bg-lab-blue/18 text-[11px] font-medium text-white hover:bg-lab-blue/30 disabled:opacity-45',
+              compact ? 'w-7 justify-center' : 'gap-1.5 px-2.5',
+            )}
+          >
+            <ScanSearch className="size-3.5" aria-hidden="true" />
+            {!compact && 'Автопоиск'}
+          </button>
+        )}
+      </div>
+    </>
+  )
 
   return (
     <Workspace
       rail={
         <ToolRail
           tool={tool}
-          mask={mask}
           canUndo={canUndo}
+          canRedo={canRedo}
           canDelete={!!toDelete}
           zoom={zoom}
           onTool={(t) => switchTool(tool === t ? null : t)}
           onUndo={undo}
-          onDelete={deleteArea}
-          onMask={() => setMask((v) => !v)}
+          onRedo={redo}
+          onDelete={() => deleteAreaById()}
           onZoom={zoomBy}
+          onZoomReset={() => setZoom(1)}
           refTool={photo.segment ? 'segment' : 'marker'}
         />
       }
     >
-      <StageTitle name={photo.name} normed={!!norm} />
+      <StageTitle
+        name={photo.name}
+        normed={!!norm}
+        squareLabel={customSquareLabel}
+        onEditSquare={() => switchTool('marker')}
+      />
+
+      {/* Десктоп: панель появляется только когда нужны конкретные кнопки (нет эталона, настройка квадрата, незамкнутый контур) */}
+      {!mobile && showDesktopBar && (
+        <div
+          className={cn(
+            'flex min-h-9 shrink-0 flex-wrap items-center gap-2 border px-3 py-1.5 font-mono text-xs',
+            !photo.marker && !tool ? 'border-lab-warn/60 bg-lab-warn/10' : 'border-lab-sky/25 bg-[#0A0D22]/90',
+          )}
+        >
+          {!photo.marker && !tool && (
+            <>
+              <span className="mr-auto flex items-center gap-1.5 font-medium text-lab-warn">
+                <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+                Эталон не найден — укажите его вручную
+              </span>
+              <button
+                type="button"
+                onClick={() => switchTool('marker')}
+                className="h-7 border border-lab-blue bg-lab-blue/20 px-2.5 text-[11px] font-semibold text-white hover:bg-lab-blue/35"
+              >
+                КВАДРАТ
+              </button>
+              <button
+                type="button"
+                onClick={() => switchTool('segment')}
+                className="h-7 border border-lab-sky/50 px-2.5 text-[11px] font-medium text-white hover:border-lab-sky hover:bg-lab-blue/15"
+              >
+                ОТРЕЗОК
+              </button>
+            </>
+          )}
+
+          {tool === 'marker' && squareControls(false)}
+
+          {tool === 'area' && draft.length > 0 && (
+            <>
+              <span className="mr-auto font-medium text-white">Точек: {draft.length}</span>
+              {draft.length >= 3 && (
+                <button
+                  type="button"
+                  onClick={closeDraft}
+                  className="h-7 bg-lab-red px-3 text-[11px] font-semibold tracking-[.06em] text-white hover:brightness-110"
+                >
+                  ЗАМКНУТЬ (Enter)
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={cancelDraft}
+                className="h-7 border border-lab-sky/40 px-2.5 text-[11px] text-lab-text hover:border-lab-red/60 hover:text-white"
+              >
+                Сбросить
+              </button>
+            </>
+          )}
+
+          {tool === 'ruler' && ruler && (
+            <button
+              type="button"
+              onClick={() => setRuler(null)}
+              className="ml-auto h-7 border border-lab-sky/40 px-2.5 text-[11px] text-lab-text hover:border-lab-sky hover:text-white"
+            >
+              Очистить линейку (Esc)
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Мобильный: компактная панель выбора стороны квадрата появляется только в инструменте «Квадрат» */}
+      {mobile && tool === 'marker' && (
+        <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-1.5 border border-lab-sky/25 bg-[#0A0D22]/90 px-2 py-1 font-mono text-xs">
+          {squareControls(true)}
+        </div>
+      )}
+
       <ImageStage
         photo={photo}
         tool={tool}
-        mask={mask}
         zoom={zoom}
         norm={norm}
         busy={busy}
         markerDraft={markerDraft}
         draft={draft}
         selectedId={selected?.id ?? null}
-        addMode={mobile && addMode && !!selected}
         ruler={ruler}
         onDragStart={remember}
         onMarkerChange={(marker) => onChange(() => ({ marker, segment: null, markerSource: 'manual' }))}
@@ -277,22 +743,44 @@ export default function Editor({ photo, norm, picking, onChange }: Props) {
         onSegmentLength={segmentLength}
         onRulerToSegment={rulerToSegment}
         onMovePoint={movePoint}
+        onInsertPoint={insertPoint}
+        onDeletePoint={deletePoint}
         onDraftPoint={draftPoint}
         onCloseDraft={closeDraft}
-        onWand={(p, add) => wand(p, add || (mobile && addMode))}
+        onWand={(p, add) => wand(p, add)}
         onSelectArea={setSelectedId}
         onRuler={setRuler}
         onZoom={setZoom}
         overlay={
           mobile && (
-            <div className="pointer-events-none absolute bottom-2 left-2 z-10 border border-lab-red bg-lab-bg/90 px-2.5 py-1.5 font-mono text-[13px] font-semibold whitespace-nowrap text-white shadow-[0_0_14px_rgba(224,30,60,.45)]">
-              S = {area} мм²
+            <div className="pointer-events-none absolute right-2 bottom-2 left-2 z-10 flex items-end justify-between gap-2">
+              <div className="flex items-baseline gap-1.5 border border-lab-red bg-lab-bg/92 px-2.5 py-1 font-mono text-[13px] font-semibold whitespace-nowrap text-white shadow-[0_0_14px_rgba(224,30,60,.45)]">
+                <span>S = {area} мм²</span>
+                {errorPct && <span className="text-[11px] font-medium text-lab-sky">±{errorPct}%</span>}
+              </div>
+              {allWarnings.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => toast.warning(allWarnings.map((w) => w.message).join(' '))}
+                  className="pointer-events-auto flex items-center gap-1 border border-lab-warn/80 bg-lab-bg/92 px-2 py-1 font-mono text-[10.5px] font-medium text-lab-warn"
+                >
+                  <AlertTriangle className="size-3.5 shrink-0" />
+                  <span>{allWarnings.length}</span>
+                </button>
+              )}
             </div>
           )
         }
       />
-      <AreaRow value={area} />
-      {/* телефон: строка под фото — переключатели инструмента, подсказка, «Замкнуть», «Удалить», «Назад» */}
+
+      <AreaRow
+        value={area}
+        cm2={areaCm2}
+        errorPct={errorPct}
+        missingMarker={!photo.marker}
+        warnings={allWarnings}
+      />
+
       {mobile && (
         <div className="flex h-11 shrink-0 items-center gap-1.5 font-mono text-[10px] font-semibold tracking-[.06em]">
           {(tool === 'marker' || tool === 'segment') && (
@@ -304,16 +792,9 @@ export default function Editor({ photo, norm, picking, onChange }: Props) {
               ]}
             />
           )}
-          {tool === 'auto' && (
-            <Toggle
-              tone="red"
-              options={[
-                ['НОВАЯ', !addMode, () => setAddMode(false)],
-                ['ДОБАВИТЬ', addMode, () => setAddMode(true)],
-              ]}
-            />
-          )}
-          <span className="line-clamp-2 min-w-0 flex-1 text-[11px] leading-tight font-medium tracking-normal text-lab-text/70">{hint}</span>
+          <span className="line-clamp-2 min-w-0 flex-1 text-[11px] leading-tight font-medium tracking-normal text-lab-text/80">
+            {mobileHint}
+          </span>
           {tool === 'area' && draft.length >= 3 && (
             <button type="button" onClick={closeDraft} className="flex h-10 shrink-0 touch-manipulation items-center bg-lab-red px-3 text-white">
               ЗАМКНУТЬ
@@ -322,7 +803,7 @@ export default function Editor({ photo, norm, picking, onChange }: Props) {
           {toDelete && !draft.length && (
             <button
               type="button"
-              onClick={deleteArea}
+              onClick={() => deleteAreaById()}
               className="flex h-10 shrink-0 touch-manipulation items-center border border-lab-red/70 px-2.5 text-[#FFB3BF]"
             >
               УДАЛИТЬ
@@ -333,18 +814,27 @@ export default function Editor({ photo, norm, picking, onChange }: Props) {
             onClick={undo}
             disabled={!canUndo}
             aria-label="Назад"
-            className="flex size-11 shrink-0 touch-manipulation items-center justify-center border border-lab-sky/30 text-lab-red disabled:opacity-30"
+            className="flex size-10 shrink-0 touch-manipulation items-center justify-center border border-lab-sky/30 text-lab-text disabled:opacity-35"
           >
-            <span className="flex size-5">{UNDO_ARROW}</span>
+            <span className="flex size-4">{UNDO_ARROW}</span>
           </button>
+          {canRedo && (
+            <button
+              type="button"
+              onClick={redo}
+              aria-label="Повторить"
+              className="flex size-10 shrink-0 touch-manipulation items-center justify-center border border-lab-sky/30 text-lab-text"
+            >
+              <span className="flex size-4">{REDO_ARROW}</span>
+            </button>
+          )}
         </div>
       )}
     </Workspace>
   )
 }
 
-// Переключатель из двух-трёх кнопок в строке под фото (телефон)
-function Toggle({ tone, options }: { tone: 'blue' | 'red'; options: [string, boolean, () => void][] }) {
+function Toggle({ tone, compact = false, options }: { tone: 'blue' | 'red'; compact?: boolean; options: [string, boolean, () => void][] }) {
   return (
     <div className={cn('flex shrink-0 border', tone === 'blue' ? 'border-lab-blue/60' : 'border-lab-red/60')}>
       {options.map(([label, on, pick]) => (
@@ -354,8 +844,9 @@ function Toggle({ tone, options }: { tone: 'blue' | 'red'; options: [string, boo
           onClick={pick}
           aria-pressed={on}
           className={cn(
-            'flex h-10 touch-manipulation items-center px-2.5',
-            on ? (tone === 'blue' ? 'bg-lab-blue text-white' : 'bg-lab-red text-white') : 'text-lab-text/70',
+            'flex touch-manipulation items-center font-medium focus-visible:outline-2 focus-visible:outline-lab-blue',
+            compact ? 'h-6 px-2 text-[10px]' : 'h-10 px-2.5',
+            on ? (tone === 'blue' ? 'bg-lab-blue text-white' : 'bg-lab-red text-white') : 'text-lab-text/75 hover:text-white',
           )}
         >
           {label}

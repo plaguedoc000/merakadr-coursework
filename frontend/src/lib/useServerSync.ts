@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { toast } from 'sonner'
 import { api, type ApiImage, type ApiMeasurement } from './api'
-import { pointsSig } from './measure'
+import { calibrationSig, markerMmOf, pointsSig } from './measure'
 import { scaleFromServer, type AreaLink } from './photos'
 import type { Area, Photo } from './types'
 
 type Patch = Partial<Photo> | ((p: Photo) => Partial<Photo>)
 
-// Что уже лежит на сервере для одного фото: отпечаток углов эталона и области (id на сервере + отпечаток точек)
-type Synced = { marker: string | null; areas: Map<string, { serverId: string; sig: string }> }
+// Что уже лежит на сервере для одного фото: отпечаток калибровки, углов квадрата и областей
+type Synced = { marker: string | null; cornersSig: string | null; areas: Map<string, { serverId: string; sig: string }> }
 
 const DELAY = 400 // мс тишины после перетаскивания, прежде чем отправить изменения
 
@@ -27,6 +27,15 @@ const syncError = (e: unknown) => {
   toast.error(e instanceof Error ? e.message : 'Не удалось сохранить изменения на сервере', { id: 'sync-error' })
 }
 
+function photoPayloadSig(photo: Photo): string {
+  const cal = calibrationSig(photo) ?? 'none'
+  const areas = photo.areas
+    .filter((a) => a.closed)
+    .map((a) => `${a.id}:${pointsSig(a.points)}`)
+    .join('|')
+  return `${cal}##${areas}`
+}
+
 // Отправляет на бэкенд изменения эталона и областей и забирает обратно точные площади.
 // Запросы одного фото идут строго по очереди, чтобы площадь считалась по свежему эталону
 export function useServerSync(photos: Photo[], updatePhoto: (id: string, patch: Patch) => void) {
@@ -34,10 +43,20 @@ export function useServerSync(photos: Photo[], updatePhoto: (id: string, patch: 
   const synced = useRef(new Map<string, Synced>())
   const timers = useRef(new Map<string, number>())
   const queues = useRef(new Map<string, Promise<void>>())
+  // Последний снимок состояния фото, для которого уже запланирована или выполнена синхронизация
+  const scheduled = useRef(new Map<string, string>())
 
   useEffect(() => {
     photosRef.current = photos
   }, [photos])
+
+  useEffect(() => {
+    const activeTimers = timers.current
+    return () => {
+      for (const timer of activeTimers.values()) window.clearTimeout(timer)
+      activeTimers.clear()
+    }
+  }, [])
 
   const run = useCallback((photoId: string, job: () => Promise<void>) => {
     const next = (queues.current.get(photoId) ?? Promise.resolve()).then(job).catch(syncError)
@@ -45,23 +64,24 @@ export function useServerSync(photos: Photo[], updatePhoto: (id: string, patch: 
     return next
   }, [])
 
-  // Обновляет масштаб и площади по ответу сервера об этом фото.
-  // sentSig — отпечаток углов, которые мы сами отправили: тогда рамку не трогаем,
-  // чтобы она не прыгала под пальцем. Без sentSig (поиск эталона) рамку берём с сервера
+  // Обновляет расчёт по отправленным углам, сохраняя текущую рамку в редакторе.
   const applyImage = useCallback(
-    (photoId: string, image: ApiImage, sentSig?: string) => {
+    (photoId: string, image: ApiImage, sentSig: string | null, sentCornersSig: string | null) => {
       const state = synced.current.get(photoId)
       if (!state) return
       const scale = scaleFromServer(image)
       const markerSig = scale.server ? (sentSig ?? scale.server.sig) : null
       state.marker = markerSig
+      state.cornersSig = markerSig ? sentCornersSig : null
       const byServerId = new Map(image.measurements.map((m) => [m.id, m]))
       updatePhoto(photoId, (p) => ({
-        ...(sentSig ? { server: scale.server && { ...scale.server, sig: sentSig } } : scale),
+        markerSource: scale.markerSource,
+        server: scale.server && { ...scale.server, sig: sentSig ?? scale.server.sig },
         areas: p.areas.map((a) => {
+          if (!markerSig) return { ...a, server: null }
           const entry = state.areas.get(a.id)
           const m = entry && byServerId.get(entry.serverId)
-          return m && markerSig ? { ...a, server: fromMeasurement(markerSig, entry.sig, m) } : a
+          return m ? { ...a, server: fromMeasurement(markerSig, entry.sig, m) } : a
         }),
       }))
     },
@@ -72,8 +92,10 @@ export function useServerSync(photos: Photo[], updatePhoto: (id: string, patch: 
   const register = useCallback((photo: Photo, links: AreaLink[] = []) => {
     synced.current.set(photo.id, {
       marker: photo.server?.sig ?? null,
+      cornersSig: photo.marker && !photo.segment && photo.server ? pointsSig(photo.marker) : null,
       areas: new Map(links.map((l) => [l.areaId, { serverId: l.serverId, sig: l.sig }])),
     })
+    scheduled.current.set(photo.id, photoPayloadSig(photo))
   }, [])
 
   const reconcile = useCallback(
@@ -84,12 +106,26 @@ export function useServerSync(photos: Photo[], updatePhoto: (id: string, patch: 
       const id = photo.serverId
 
       // 1. эталон (квадрат или отрезок): пересчёт масштаба пересчитывает и все сохранённые области
-      if (photo.marker) {
-        const sig = pointsSig(photo.marker)
-        if (sig !== state.marker) {
-          const image = photo.segment ? await api.setSegment(id, photo.segment) : await api.setCorners(id, photo.marker)
-          applyImage(photoId, image, sig)
+      const calSig = calibrationSig(photo)
+      const curCornersSig = photo.marker && !photo.segment ? pointsSig(photo.marker) : null
+      if (calSig) {
+        if (calSig !== state.marker) {
+          if (photo.server?.sig === calSig) {
+            // Калибровка уже сохранена на сервере напрямую (например, после «Автопоиска»)
+            state.marker = calSig
+            state.cornersSig = curCornersSig
+          } else {
+            const sizeOnly = !photo.segment && !!curCornersSig && !!state.marker && state.cornersSig === curCornersSig
+            const image = photo.segment
+              ? await api.setSegment(id, photo.segment)
+              : sizeOnly
+                ? await api.setMarkerSize(id, markerMmOf(photo))
+                : await api.setCorners(id, photo.marker!, markerMmOf(photo))
+            applyImage(photoId, image, calSig, curCornersSig)
+          }
         }
+      } else if (state.marker) {
+        applyImage(photoId, await api.clearCalibration(id), null, null)
       }
 
       // 2. удалённые области
@@ -100,21 +136,27 @@ export function useServerSync(photos: Photo[], updatePhoto: (id: string, patch: 
         state.areas.delete(areaId)
       }
 
-      // 3. новые и изменённые области
+      // 3. новые и изменённые области: ошибка в одной области не должна мешать сохранить остальные
+      let firstError: unknown = null
       for (const area of closed) {
         const sig = pointsSig(area.points)
         const entry = state.areas.get(area.id)
         if (entry?.sig === sig) continue
         const label = `Область ${photo.areas.indexOf(area) + 1}`
-        const m = entry ? await api.updateArea(id, entry.serverId, area.points) : await api.addArea(id, area.points, label)
-        state.areas.set(area.id, { serverId: m.id, sig })
-        const markerSig = state.marker
-        if (markerSig) {
-          updatePhoto(photoId, (p) => ({
-            areas: p.areas.map((a) => (a.id === area.id ? { ...a, server: fromMeasurement(markerSig, sig, m) } : a)),
-          }))
+        try {
+          const m = entry ? await api.updateArea(id, entry.serverId, area.points) : await api.addArea(id, area.points, label)
+          state.areas.set(area.id, { serverId: m.id, sig })
+          const markerSig = state.marker
+          if (markerSig) {
+            updatePhoto(photoId, (p) => ({
+              areas: p.areas.map((a) => (a.id === area.id ? { ...a, server: fromMeasurement(markerSig, sig, m) } : a)),
+            }))
+          }
+        } catch (e) {
+          firstError ??= e
         }
       }
+      if (firstError) throw firstError
     },
     [applyImage, updatePhoto],
   )
@@ -122,7 +164,7 @@ export function useServerSync(photos: Photo[], updatePhoto: (id: string, patch: 
   const needsSync = useCallback((photo: Photo) => {
     const state = synced.current.get(photo.id)
     if (!photo.serverId || !state || photo.status !== 'ready') return false
-    if (photo.marker && pointsSig(photo.marker) !== state.marker) return true
+    if (calibrationSig(photo) !== state.marker) return true
     const closed = photo.areas.filter((a) => a.closed)
     if (closed.some((a) => state.areas.get(a.id)?.sig !== pointsSig(a.points))) return true
     return [...state.areas.keys()].some((id) => !closed.some((a) => a.id === id))
@@ -131,6 +173,10 @@ export function useServerSync(photos: Photo[], updatePhoto: (id: string, patch: 
   useEffect(() => {
     for (const photo of photos) {
       if (!needsSync(photo)) continue
+      const snap = photoPayloadSig(photo)
+      // Не сбрасываем таймер и не повторяем упавший запрос, пока именно это фото не изменилось
+      if (scheduled.current.get(photo.id) === snap) continue
+      scheduled.current.set(photo.id, snap)
       window.clearTimeout(timers.current.get(photo.id))
       timers.current.set(
         photo.id,
@@ -149,7 +195,12 @@ export function useServerSync(photos: Photo[], updatePhoto: (id: string, patch: 
       timers.current.delete(photoId)
       run(photoId, () => reconcile(photoId))
     }
-    for (const photo of photosRef.current) if (needsSync(photo)) run(photo.id, () => reconcile(photo.id))
+    for (const photo of photosRef.current) {
+      if (needsSync(photo)) {
+        scheduled.current.set(photo.id, photoPayloadSig(photo))
+        run(photo.id, () => reconcile(photo.id))
+      }
+    }
     await Promise.all(queues.current.values())
   }, [needsSync, reconcile, run])
 
@@ -158,7 +209,21 @@ export function useServerSync(photos: Photo[], updatePhoto: (id: string, patch: 
     timers.current.delete(photoId)
     synced.current.delete(photoId)
     queues.current.delete(photoId)
+    scheduled.current.delete(photoId)
   }, [])
 
-  return useMemo(() => ({ register, applyImage, run, flush, forget }), [register, applyImage, run, flush, forget])
+  const clear = useCallback(() => {
+    for (const timer of timers.current.values()) window.clearTimeout(timer)
+    timers.current.clear()
+    synced.current.clear()
+    queues.current.clear()
+    scheduled.current.clear()
+  }, [])
+
+  const isDirty = useCallback(
+    (photo: Photo) => timers.current.has(photo.id) || needsSync(photo),
+    [needsSync],
+  )
+
+  return useMemo(() => ({ register, flush, forget, clear, isDirty }), [register, flush, forget, clear, isDirty])
 }

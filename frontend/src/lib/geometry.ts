@@ -39,16 +39,20 @@ export type MarkerQuality = {
   skewed: boolean
 }
 
-export function markerQuality(q: Quad): MarkerQuality {
+export function markerQuality(q: Quad, markerMm = MARKER_MM): MarkerQuality {
   const s = sides(q)
   const mean = s.reduce((a, b) => a + b, 0) / 4
+  if (mean <= 1e-6 || markerMm <= 0) {
+    return { ppm: 0, sidePx: 0, errorPct: 100, areaErrorPct: 100, small: true, skewed: true }
+  }
   const spread = (Math.max(...s) - Math.min(...s)) / mean
-  const diag = dist(q[0], q[2]) / dist(q[1], q[3])
+  const d2 = dist(q[1], q[3])
+  const diag = d2 > 1e-6 ? dist(q[0], q[2]) / d2 : 1
   const skew = Math.max(spread, Math.abs(1 - diag))
   // углы ставятся с точностью около 1,5 пикселя, плюс разброс сторон из-за наклона
   const errorPct = (1.5 / mean + spread / 2) * 100
   return {
-    ppm: mean / MARKER_MM,
+    ppm: mean / markerMm,
     sidePx: mean,
     errorPct,
     areaErrorPct: errorPct * 2,
@@ -110,6 +114,20 @@ export function applyH(h: number[], p: Pt): Pt {
   return { x: (h[0] * p.x + h[1] * p.y + h[2]) / w, y: (h[3] * p.x + h[4] * p.y + h[5]) / w }
 }
 
+function projectAll(h: number[], points: Pt[]): Pt[] | null {
+  const out: Pt[] = []
+  for (const p of points) {
+    const w = h[6] * p.x + h[7] * p.y + h[8]
+    // точка на линии горизонта или за камерой — гомография здесь вырождается
+    if (!Number.isFinite(w) || w <= 1e-6) return null
+    const x = (h[0] * p.x + h[1] * p.y + h[2]) / w
+    const y = (h[3] * p.x + h[4] * p.y + h[5]) / w
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null
+    out.push({ x, y })
+  }
+  return out
+}
+
 const SQUARE_MM: Pt[] = [
   { x: 0, y: 0 },
   { x: MARKER_MM, y: 0 },
@@ -117,19 +135,34 @@ const SQUARE_MM: Pt[] = [
   { x: 0, y: MARKER_MM },
 ]
 
+function squareOf(mm: number): Quad {
+  return [
+    { x: 0, y: 0 },
+    { x: mm, y: 0 },
+    { x: mm, y: mm },
+    { x: 0, y: mm },
+  ]
+}
+
 // Площадь в мм² с поправкой на перспективу: точки переводятся в миллиметры на плоскости эталона.
 // Без наклона камеры это то же самое, что площадь_пикс × (мм/пикс)²
-export function areaMm2(points: Pt[], marker: Quad) {
-  const h = isConvex(marker) ? homography(marker, SQUARE_MM) : null
-  if (!h) return shoelace(points) / markerQuality(marker).ppm ** 2
-  return shoelace(points.map((p) => applyH(h, p)))
+export function areaMm2(points: Pt[], marker: Quad, markerMm = MARKER_MM) {
+  const target = markerMm === MARKER_MM ? SQUARE_MM : squareOf(markerMm)
+  const h = isConvex(marker) ? homography(marker, target) : null
+  const mm = h ? projectAll(h, points) : null
+  if (mm) return shoelace(mm)
+  const ppm = markerQuality(marker, markerMm).ppm
+  return ppm > 0 ? shoelace(points) / ppm ** 2 : 0
 }
 
 // Периметр замкнутого контура в мм, с той же поправкой на перспективу
-export function perimeterMm(points: Pt[], marker: Quad) {
-  const h = isConvex(marker) ? homography(marker, SQUARE_MM) : null
-  const ppm = markerQuality(marker).ppm
-  const mm = h ? points.map((p) => applyH(h, p)) : points.map((p) => ({ x: p.x / ppm, y: p.y / ppm }))
+export function perimeterMm(points: Pt[], marker: Quad, markerMm = MARKER_MM) {
+  const target = markerMm === MARKER_MM ? SQUARE_MM : squareOf(markerMm)
+  const h = isConvex(marker) ? homography(marker, target) : null
+  const projected = h ? projectAll(h, points) : null
+  const ppm = markerQuality(marker, markerMm).ppm
+  if (!projected && ppm <= 0) return 0
+  const mm = projected ?? points.map((p) => ({ x: p.x / ppm, y: p.y / ppm }))
   return mm.reduce((s, p, i) => s + dist(p, mm[(i + 1) % mm.length]), 0)
 }
 

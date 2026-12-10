@@ -39,9 +39,23 @@ def test_marker_size_parameter():
     m = rect_corners(300, 300, 60, 60)
     obj = rect_corners(600, 300, 120, 120)
     a10 = measure_polygon(build_calibration(m, 10.0), obj)["area_mm2"]
+    a155 = measure_polygon(build_calibration(m, 15.5), obj)["area_mm2"]
     a30 = measure_polygon(build_calibration(m, 30.0), obj)["area_mm2"]
+    a2500 = measure_polygon(build_calibration(m, 2500.0), obj)["area_mm2"]
     assert a10 == pytest.approx(400)
+    assert a155 == pytest.approx(4 * 15.5 * 15.5)
     assert a30 == pytest.approx(3600)
+    assert a2500 == pytest.approx(4 * 2500.0 * 2500.0)
+
+
+def test_marker_size_bounds():
+    m = rect_corners(300, 300, 60, 60)
+    assert build_calibration(m, 0.5)["marker_size_mm"] == pytest.approx(0.5)
+    assert build_calibration(m, 10000.0)["marker_size_mm"] == pytest.approx(10000.0)
+    for bad in (0.49, 0.0, -5.0, 10000.1, float("nan"), float("inf")):
+        with pytest.raises(AppError) as err:
+            build_calibration(m, bad)
+        assert err.value.code == "BAD_MARKER_SIZE"
 
 
 def test_perspective_recovers_true_area():

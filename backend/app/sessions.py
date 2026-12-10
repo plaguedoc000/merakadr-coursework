@@ -25,7 +25,9 @@ class Sessions:
         self._lock = threading.Lock()
         self._items: dict[str, dict] = {}
         try:
-            self._items = json.loads(self.path.read_text(encoding="utf-8"))
+            loaded = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                self._items = loaded
         except (OSError, ValueError):
             pass
 
@@ -47,10 +49,11 @@ class Sessions:
     def get(self, token: str | None) -> dict | None:
         if not token:
             return None
-        item = self._items.get(_hash(token))
-        if not item or item.get("expires", 0) <= time.time():
-            return None
-        return item["user"]
+        with self._lock:
+            item = self._items.get(_hash(token))
+            if not item or item.get("expires", 0) <= time.time():
+                return None
+            return dict(item["user"])
 
     def delete(self, token: str | None) -> None:
         if not token:
