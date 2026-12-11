@@ -27,9 +27,15 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Сборка фронтенда
+      - name: Тесты и сборка фронтенда и презентации
         working-directory: frontend
-        run: npm ci && npm run build
+        run: |
+          npm ci
+          npm test
+          npm run build
+          test -f dist/index.html
+          test -f dist/pitch/index.html
+          test -f dist/pitch/content.json
 
       - uses: astral-sh/setup-uv@v10.3.0
 
@@ -43,8 +49,10 @@ jobs:
         run: |
           test -n "$DEPLOY_SSH_KEY" || { echo "::error::Не задан секрет DEPLOY_SSH_KEY"; exit 1; }
           mkdir -p ~/.ssh
-          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" | tr -d '\r' > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
+          ssh-keygen -yf ~/.ssh/id_ed25519 > /dev/null
           cat deploy/known_hosts >> ~/.ssh/known_hosts
 
       # PyPI из России очень медленный, поэтому библиотеки собираем здесь под Linux
@@ -64,10 +72,15 @@ jobs:
           ssh "$SERVER" 'sudo systemctl restart app-api'
           ssh "$SERVER" 'for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8000/api/health && exit 0; sleep 1; done; journalctl -u app-api -n 40 --no-pager; exit 1'
 
-      - name: Фронтенд
+      - name: Фронтенд и презентация
         run: rsync -az --delete frontend/dist/ "$SERVER:/srv/app/web/"
 
-      - name: Проверка сайта
+      - name: Проверка сайта и презентации
         run: |
           curl -fsS --retry 10 --retry-delay 3 --retry-all-errors "$SITE_URL/api/health"
-          echo "Готово: $SITE_URL"
+          curl -fsS --retry 5 --retry-delay 2 --retry-all-errors -o /tmp/site.html "$SITE_URL/"
+          grep -q 'МераКадр' /tmp/site.html
+          curl -fsS --retry 5 --retry-delay 2 --retry-all-errors -o /tmp/pitch.html "$SITE_URL/pitch/"
+          grep -q 'защита курсового проекта' /tmp/pitch.html
+          curl -fsS --retry 5 --retry-delay 2 --retry-all-errors -o /dev/null "$SITE_URL/pitch/content.json"
+          echo "Готово: $SITE_URL и $SITE_URL/pitch/"

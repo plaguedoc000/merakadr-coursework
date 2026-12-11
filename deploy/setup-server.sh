@@ -121,6 +121,8 @@ systemctl daemon-reload
 systemctl enable $SERVICE >/dev/null
 
 log "Caddy: HTTPS для $DOMAIN"
+mkdir -p /etc/caddy
+install -d -m 750 -o caddy -g caddy /var/lib/caddy /var/lib/caddy/.local/share/caddy /var/lib/caddy/.config/caddy
 cat > /etc/caddy/Caddyfile <<EOF
 (app) {
 	encode zstd gzip
@@ -134,13 +136,14 @@ cat > /etc/caddy/Caddyfile <<EOF
 	handle /api/* {
 		reverse_proxy 127.0.0.1:8000
 	}
+	redir /pitch /pitch/ permanent
 	handle {
 		root * $APP_DIR/web
 		@assets path /assets/*
 		header @assets Cache-Control "public, max-age=31536000, immutable"
 		@pages not path /assets/*
 		header @pages Cache-Control "no-cache"
-		try_files {path} /index.html
+		try_files {path} {path}/index.html /index.html
 		file_server
 	}
 }
