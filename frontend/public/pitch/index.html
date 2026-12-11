@@ -148,21 +148,21 @@ body {
 .slide.on { pointer-events: auto; }
 .in {
   opacity: 0;
-  transform: translate3d(0, calc(var(--u) * .95), 0);
+  transform: translate3d(0, calc(var(--u) * 1.25), 0);
 }
 .slide.leaving .in {
   opacity: 0;
-  transform: translate3d(0, calc(var(--u) * -.45), 0);
+  transform: translate3d(0, calc(var(--u) * -.65), 0);
   will-change: opacity, transform;
-  transition: opacity .28s cubic-bezier(.4, 0, 1, 1), transform .3s cubic-bezier(.4, 0, 1, 1);
+  transition: opacity .48s cubic-bezier(.4, 0, .2, 1), transform .52s cubic-bezier(.4, 0, .2, 1);
   transition-delay: 0s;
 }
 .slide.on .in {
   opacity: 1;
   transform: translate3d(0, 0, 0);
   will-change: opacity, transform;
-  transition: opacity .68s cubic-bezier(.22, 1, .36, 1), transform .82s cubic-bezier(.16, 1, .3, 1);
-  transition-delay: calc(var(--d, 0) * 60ms + 140ms);
+  transition: opacity 1.15s cubic-bezier(.22, 1, .36, 1), transform 1.35s cubic-bezier(.16, 1, .3, 1);
+  transition-delay: calc(var(--d, 0) * 95ms + 240ms);
 }
 
 /* Безопасная зона слайда: вертикальное центрирование, без наезда на логотип и навигацию */
@@ -1194,7 +1194,7 @@ h3 {
   background: var(--red);
   transform: scaleX(0);
   transform-origin: left;
-  transition: transform .8s cubic-bezier(.16, 1, .3, 1);
+  transition: transform 1.1s cubic-bezier(.16, 1, .3, 1);
 }
 .dots button[aria-current="true"]::after { transform: scaleX(1); }
 .ic {
@@ -1222,7 +1222,7 @@ h3 {
   transform-origin: left;
   transform: scaleX(.1);
   will-change: transform;
-  transition: transform .72s cubic-bezier(.16, 1, .3, 1);
+  transition: transform 1.25s cubic-bezier(.16, 1, .3, 1);
   z-index: 3;
 }
 
@@ -1497,7 +1497,7 @@ body.editing .slide.on .in { opacity: 1; transform: none; will-change: auto; }
     }
   };
   let cur = 0, from = clone(TARGETS[0]), to = TARGETS[0], t0 = 0, dur = 1, shown = clone(TARGETS[0]);
-  const DUR = reduce ? 350 : 1650;
+  const DUR = reduce ? 450 : 2600;
   const ease = (x) => x < .5 ? 16 * x * x * x * x * x : 1 - Math.pow(-2 * x + 2, 5) / 2;
 
   // Предрасчёт базиса Catmull-Rom и параметров нитей (один раз при загрузке)
@@ -2128,7 +2128,7 @@ body.editing .slide.on .in { opacity: 1; transform: none; will-change: auto; }
     const prevIdx = t0 ? cur : -1;
     frameEl.querySelector('.slide.on video')?.pause();
     document.activeElement?.blur?.();
-    copyState(from, shown); to = TARGETS[i]; t0 = performance.now(); dur = DUR; cur = i; busyUntil = t0 + 580;
+    copyState(from, shown); to = TARGETS[i]; t0 = performance.now(); dur = DUR; cur = i; busyUntil = t0 + 680;
     lastDraw = 0;
     wake();
     logoEl.classList.toggle('is-hidden', i === COUNT - 1);
@@ -2144,7 +2144,7 @@ body.editing .slide.on .in { opacity: 1; transform: none; will-change: auto; }
     }
     if (prevIdx >= 0 && prevIdx !== i) {
       const leavingSlide = slides[prevIdx];
-      leavingTimer = setTimeout(() => { leavingSlide.classList.remove('leaving'); leavingTimer = 0; }, 340);
+      leavingTimer = setTimeout(() => { leavingSlide.classList.remove('leaving'); leavingTimer = 0; }, 560);
     }
     showRecording(slides[i]);
     dotBtns.forEach((b, j) => b.setAttribute('aria-current', j === i ? 'true' : 'false'));
