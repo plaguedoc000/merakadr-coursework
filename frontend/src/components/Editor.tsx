@@ -437,11 +437,10 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
   const hasArea = !!photo.marker && totals.count > 0
   const area = hasArea ? fmt(totals.mm2, 1) : '—'
   const areaCm2 = hasArea ? fmt(totals.mm2 / 100, 2) : null
-  const errorPct = hasArea && totals.errorPct > 0 ? fmt(totals.errorPct, 1) : null
 
   const allWarningsMap = new Map<string, Warning>()
-  for (const w of scale?.warnings ?? []) allWarningsMap.set(w.code, w)
-  for (const w of totals.warnings) allWarningsMap.set(w.code, w)
+  for (const w of scale?.warnings ?? []) if (w.code !== 'HIGH_UNCERTAINTY') allWarningsMap.set(w.code, w)
+  for (const w of totals.warnings) if (w.code !== 'HIGH_UNCERTAINTY') allWarningsMap.set(w.code, w)
   const allWarnings = [...allWarningsMap.values()]
 
   const parsedLive = parseSquareSizeInput(sizeInput, sizeUnit)
@@ -756,7 +755,6 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
             <div className="pointer-events-none absolute right-2 bottom-2 left-2 z-10 flex items-end justify-between gap-2">
               <div className="flex items-baseline gap-1.5 border border-lab-red bg-lab-bg/92 px-2.5 py-1 font-mono text-[13px] font-semibold whitespace-nowrap text-white shadow-[0_0_14px_rgba(224,30,60,.45)]">
                 <span>S = {area} мм²</span>
-                {errorPct && <span className="text-[11px] font-medium text-lab-sky">±{errorPct}%</span>}
               </div>
               {allWarnings.length > 0 && (
                 <button
@@ -776,7 +774,6 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
       <AreaRow
         value={area}
         cm2={areaCm2}
-        errorPct={errorPct}
         missingMarker={!photo.marker}
         warnings={allWarnings}
       />

@@ -467,16 +467,14 @@ export function StageTitle({
 export type AreaRowProps = {
   value: string
   cm2?: string | null
-  errorPct?: string | null
   missingMarker?: boolean
   warnings?: Warning[]
 }
 
-// Строка результата под фото: только площадь (мм² и см²), погрешность ±% и замечания при наличии проблем
+// Строка результата под фото: площадь (мм² и см²) и замечания при наличии проблем
 export function AreaRow({
   value,
   cm2,
-  errorPct,
   missingMarker,
   warnings = [],
 }: AreaRowProps) {
@@ -504,14 +502,6 @@ export function AreaRow({
       >
         <span className="text-[17px] leading-tight font-semibold text-white tabular-nums">S = {value} мм²</span>
         {cm2 && <span className="text-[13.5px] font-medium text-lab-text/85 tabular-nums">{cm2} см²</span>}
-        {errorPct && (
-          <span
-            className="border-l border-lab-sky/30 pl-2.5 text-[13px] font-semibold text-[#94B8FF] tabular-nums"
-            title="Расчётная погрешность измерения площади (1σ) с учётом размера эталона и перспективы"
-          >
-            ±{errorPct}%
-          </span>
-        )}
       </div>
 
       {(missingMarker || warnings.length > 0) && (
