@@ -137,6 +137,7 @@ cat > /etc/caddy/Caddyfile <<EOF
 		reverse_proxy 127.0.0.1:8000
 	}
 	redir /pitch /pitch/ permanent
+	redir /speech /speech/ permanent
 	handle {
 		root * $APP_DIR/web
 		@assets path /assets/*
@@ -150,6 +151,30 @@ cat > /etc/caddy/Caddyfile <<EOF
 
 $DOMAIN {
 	import app
+}
+
+speech.merakadr.ru {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options SAMEORIGIN
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+	root * $APP_DIR/web
+	handle /pitch/fonts/* {
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+	handle /favicon.svg {
+		file_server
+	}
+	handle {
+		header Cache-Control "no-cache"
+		rewrite * /speech/index.html
+		file_server
+	}
 }
 
 # Доступ по IP без HTTPS, на случай проблем с DNS

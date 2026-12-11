@@ -1,0 +1,929 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#03061a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>МераКадр — текст выступления</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/pitch/fonts/manrope-cyrillic-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/pitch/fonts/jetbrains-mono-cyrillic-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face {
+  font-family: 'Manrope';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 800;
+  src: url('/pitch/fonts/manrope-cyrillic-wght-normal.woff2') format('woff2-variations');
+  unicode-range: U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116;
+}
+@font-face {
+  font-family: 'Manrope';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 800;
+  src: url('/pitch/fonts/manrope-latin-wght-normal.woff2') format('woff2-variations');
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url('/pitch/fonts/jetbrains-mono-cyrillic-wght-normal.woff2') format('woff2-variations');
+  unicode-range: U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url('/pitch/fonts/jetbrains-mono-latin-wght-normal.woff2') format('woff2-variations');
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+
+:root {
+  --bg: #03061a;
+  --surface: #0a102b;
+  --surface-hi: #101940;
+  --border: rgba(100, 149, 237, .24);
+  --border-hi: rgba(148, 172, 255, .44);
+  --red: #fa0141;
+  --red-hi: #ff5680;
+  --blue: #5170ff;
+  --blue-hi: #94acff;
+  --warn: #f5a524;
+  --fg: #f6f8ff;
+  --fg2: #d8e0f5;
+  --muted: #8e9cc4;
+  --fs: 21px;
+  --display: 'Manrope', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; padding: 0; min-height: 100%; background: var(--bg); color: var(--fg); }
+body {
+  font-family: var(--display);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  background:
+    radial-gradient(circle at 12% 0%, rgba(81, 112, 255, .14), transparent 44%),
+    radial-gradient(circle at 90% 96%, rgba(250, 1, 65, .12), transparent 42%),
+    var(--bg);
+  background-attachment: fixed;
+}
+[hidden] { display: none !important; }
+
+.app {
+  max-width: 680px;
+  min-height: 100dvh;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Верхняя липкая панель */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: rgba(3, 6, 26, .95);
+  border-bottom: 1px solid var(--border);
+  padding: calc(env(safe-area-inset-top, 0px) + 10px) 14px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.timer-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.timer-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--fg);
+  font: 700 15px/1 var(--mono);
+  cursor: pointer;
+}
+.timer-btn .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.timer-btn.running { border-color: rgba(81, 112, 255, .7); background: rgba(81, 112, 255, .16); }
+.timer-btn.running .dot { background: #4ade80; }
+.timer-btn.warn { border-color: rgba(245, 165, 36, .75); color: #ffd480; }
+.timer-btn.warn .dot { background: var(--warn); }
+.timer-btn.over { border-color: rgba(250, 1, 65, .85); color: #ff8aa8; background: rgba(250, 1, 65, .16); }
+.timer-btn.over .dot { background: var(--red); }
+
+.timer-goal {
+  font: 500 12px/1 var(--mono);
+  color: var(--muted);
+}
+
+.icon-btn {
+  height: 38px;
+  min-width: 38px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--fg2);
+  font: 700 14px/1 var(--mono);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.icon-btn:active { background: var(--surface-hi); border-color: var(--border-hi); }
+
+.controls-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wake-dot {
+  font: 600 11px/1 var(--mono);
+  color: #6ee7b7;
+  padding: 5px 7px;
+  border-radius: 8px;
+  border: 1px solid rgba(110, 231, 183, .28);
+  background: rgba(16, 185, 129, .1);
+}
+
+/* Переключатель вкладок */
+.tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 4px;
+}
+.tab {
+  height: 36px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font: 700 13px/1 var(--display);
+  cursor: pointer;
+  transition: background .15s, color .15s;
+}
+.tab.active {
+  background: var(--blue);
+  color: #fff;
+}
+
+/* Полоса быстрого выбора слайда 1..10 */
+.jump-bar {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 4px;
+}
+.jump-bar button {
+  height: 30px;
+  border: 1px solid rgba(100, 149, 237, .2);
+  border-radius: 7px;
+  background: rgba(10, 16, 43, .85);
+  color: var(--muted);
+  font: 700 12px/1 var(--mono);
+  cursor: pointer;
+  padding: 0;
+}
+.jump-bar button.done {
+  border-color: rgba(81, 112, 255, .42);
+  color: var(--blue-hi);
+  background: rgba(81, 112, 255, .14);
+}
+.jump-bar button.current {
+  border-color: var(--red-hi);
+  background: var(--red);
+  color: #fff;
+}
+
+/* Основная область */
+.main {
+  flex: 1;
+  padding: 14px 16px calc(env(safe-area-inset-bottom, 0px) + 104px);
+}
+.main.no-footer {
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 28px);
+}
+
+/* Режим одного слайда */
+.slide-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.slide-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.slide-num {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: 700 13px/1 var(--mono);
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--red-hi);
+}
+.slide-num strong {
+  display: inline-grid;
+  place-items: center;
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: rgba(250, 1, 65, .2);
+  border: 1px solid rgba(255, 86, 128, .55);
+  color: #fff;
+  font-size: 13px;
+}
+.slide-time {
+  font: 600 13px/1 var(--mono);
+  color: var(--blue-hi);
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: rgba(81, 112, 255, .15);
+  border: 1px solid rgba(100, 149, 237, .3);
+  white-space: nowrap;
+}
+
+.slide-title {
+  margin: 0;
+  font: 800 24px/1.18 var(--display);
+  letter-spacing: -.02em;
+  color: var(--fg);
+}
+
+.speech-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.speech-body p {
+  margin: 0;
+  font-size: var(--fs);
+  line-height: 1.56;
+  font-weight: 500;
+  color: var(--fg);
+  letter-spacing: -.005em;
+}
+.speech-body p .hl {
+  color: #fff;
+  font-weight: 700;
+  background: rgba(81, 112, 255, .22);
+  padding: 1px 5px;
+  border-radius: 5px;
+}
+
+.tip-box {
+  padding: 13px 15px;
+  border-radius: 12px;
+  background: rgba(81, 112, 255, .11);
+  border: 1px solid rgba(100, 149, 237, .34);
+  border-left: 4px solid var(--blue);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tip-box.demo {
+  background: rgba(250, 1, 65, .11);
+  border-color: rgba(255, 86, 128, .38);
+  border-left-color: var(--red);
+}
+.tip-label {
+  font: 700 11px/1 var(--mono);
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--blue-hi);
+}
+.tip-box.demo .tip-label { color: var(--red-hi); }
+.tip-text {
+  margin: 0;
+  font-size: max(15px, calc(var(--fs) - 4px));
+  line-height: 1.48;
+  color: var(--fg2);
+  font-weight: 500;
+}
+
+.next-hint {
+  margin-top: 6px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  border: 1px dashed rgba(148, 172, 255, .28);
+  color: var(--muted);
+  font: 600 13px/1.35 var(--mono);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.next-hint span { color: var(--fg2); font-family: var(--display); font-size: 14px; }
+
+/* Режим «Весь текст» */
+.all-list {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.all-item {
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.all-item.is-cur {
+  border-color: var(--red-hi);
+  box-shadow: 0 0 0 1px rgba(250, 1, 65, .35);
+}
+.all-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid rgba(170, 192, 245, .14);
+  padding-bottom: 8px;
+}
+.all-head h2 {
+  margin: 0;
+  font: 800 18px/1.25 var(--display);
+  color: var(--fg);
+}
+.all-head .n {
+  color: var(--red-hi);
+  font-family: var(--mono);
+  margin-right: 6px;
+}
+.all-head .s {
+  font: 600 12px/1 var(--mono);
+  color: var(--blue-hi);
+  white-space: nowrap;
+}
+.all-item p {
+  margin: 0;
+  font-size: calc(var(--fs) - 1px);
+  line-height: 1.54;
+  color: var(--fg2);
+}
+
+/* Режим «Вопросы комиссии» */
+.qa-head-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.qa-head-bar span {
+  font: 600 13px/1 var(--mono);
+  color: var(--blue-hi);
+  text-transform: uppercase;
+  letter-spacing: .06em;
+}
+.qa-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.qa-item {
+  border-radius: 13px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.qa-item[open] {
+  border-color: rgba(148, 172, 255, .48);
+  background: var(--surface-hi);
+}
+.qa-item summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 14px 16px;
+  font: 700 17px/1.35 var(--display);
+  color: var(--fg);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.qa-item summary::-webkit-details-marker { display: none; }
+.qa-item summary::after {
+  content: "+";
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: rgba(81, 112, 255, .18);
+  color: var(--blue-hi);
+  font: 700 18px/24px var(--mono);
+  text-align: center;
+}
+.qa-item[open] summary::after {
+  content: "−";
+  background: rgba(250, 1, 65, .24);
+  color: var(--red-hi);
+}
+.qa-ans {
+  padding: 0 16px 16px;
+  font-size: max(16px, calc(var(--fs) - 2px));
+  line-height: 1.54;
+  color: var(--fg2);
+  border-top: 1px solid rgba(170, 192, 245, .12);
+  padding-top: 12px;
+}
+
+/* Нижняя панель навигации под большой палец */
+.footer-nav {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+  padding: 10px 14px calc(env(safe-area-inset-bottom, 0px) + 12px);
+}
+.footer-inner {
+  max-width: 680px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+  gap: 10px;
+}
+.nav-btn {
+  height: 54px;
+  border-radius: 13px;
+  border: 1px solid var(--border-hi);
+  background: var(--surface-hi);
+  color: var(--fg);
+  font: 700 16px/1 var(--display);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.nav-btn:active { transform: scale(.985); }
+.nav-btn:disabled { opacity: .38; }
+.nav-btn.primary {
+  background: var(--red);
+  border-color: var(--red-hi);
+  color: #fff;
+  font-size: 17px;
+}
+.nav-btn.primary.to-qa {
+  background: var(--blue);
+  border-color: var(--blue-hi);
+}
+</style>
+</head>
+<body>
+
+<div class="app">
+  <header class="topbar">
+    <div class="top-row">
+      <div class="timer-wrap">
+        <button class="timer-btn" id="timerBtn" type="button" aria-label="Старт или пауза таймера">
+          <span class="dot"></span>
+          <span id="timerVal">00:00</span>
+          <span class="timer-goal">/ 05:02</span>
+        </button>
+        <button class="icon-btn" id="timerReset" type="button" aria-label="Сбросить таймер" title="Сбросить таймер">↺</button>
+      </div>
+      <div class="controls-right">
+        <span class="wake-dot" id="wakeBadge" hidden title="Экран не погаснет"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" style="display:block"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg></span>
+        <button class="icon-btn" id="fontDec" type="button" aria-label="Уменьшить шрифт">A−</button>
+        <button class="icon-btn" id="fontInc" type="button" aria-label="Увеличить шрифт">A+</button>
+      </div>
+    </div>
+
+    <div class="tabs" role="tablist">
+      <button class="tab active" data-mode="slide" role="tab" aria-selected="true" type="button">По слайдам</button>
+      <button class="tab" data-mode="all" role="tab" aria-selected="false" type="button">Весь текст</button>
+      <button class="tab" data-mode="qa" role="tab" aria-selected="false" type="button">Вопросы (11)</button>
+    </div>
+
+    <div class="jump-bar" id="jumpBar" aria-label="Выбор слайда"></div>
+  </header>
+
+  <main class="main" id="main">
+    <section class="slide-card" id="viewSlide"></section>
+    <section class="all-list" id="viewAll" hidden></section>
+    <section id="viewQa" hidden>
+      <div class="qa-head-bar">
+        <span>Ответы комиссии</span>
+        <button class="icon-btn" id="qaToggleAll" type="button" style="height:32px;font-size:12px;font-family:var(--display);padding:0 12px;">Раскрыть все</button>
+      </div>
+      <div class="qa-list" id="qaList"></div>
+    </section>
+  </main>
+
+  <footer class="footer-nav" id="footerNav">
+    <div class="footer-inner">
+      <button class="nav-btn" id="prevBtn" type="button">← Назад</button>
+      <button class="nav-btn primary" id="nextBtn" type="button">Следующий →</button>
+    </div>
+  </footer>
+</div>
+
+<script>
+(() => {
+  const SPEECH = [
+    {
+      t: "Тема курсового проекта",
+      s: 18,
+      p: [
+        "Здравствуйте. Меня зовут Кузин Никита, группа ИУК4-53Б. Руководитель проекта — Глебов Сергей Александрович.",
+        "Представляю курсовой проект «МераКадр» — кроссплатформенное веб-приложение для фотопланиметрии и сравнения изображений объектов в едином масштабе."
+      ]
+    },
+    {
+      t: "Кому и зачем это нужно",
+      s: 28,
+      p: [
+        "При съёмке с рук разное расстояние и наклон камеры искажают видимую площадь объекта на десятки процентов.",
+        "При этом оценивать площадь по фото с телефона нужно регулярно: в медицине — контроль ран и родинок, в ботанике — площадь листьев, на производстве — контроль плоских деталей, в лабораториях — оцифровка образцов.",
+        "Достаточно положить рядом квадратный эталон или линейку — остальное делает «МераКадр»."
+      ],
+      tip: "Говори спокойно и живо — сразу покажи комиссии, что задача реально прикладная."
+    },
+    {
+      t: "Цель и задачи проекта",
+      s: 22,
+      p: [
+        "Цель проекта — создать и испытать удобный браузерный инструмент, который работает одинаково хорошо на компьютере и смартфоне без установки программ.",
+        "Для этого решены пять задач: анализ аналогов, проектирование архитектуры и модели данных, разработка ядра измерений, создание адаптивного интерфейса с синхронизацией и проверка точности расчётов."
+      ]
+    },
+    {
+      t: "Постановка задачи и аналоги",
+      s: 28,
+      p: [
+        "Существующие программы закрывают задачу лишь частично. Настольный ImageJ требует установки, ручного задания отрезка и не исправляет наклон камеры. Мобильный LeafByte работает только на iOS и рассчитан исключительно на листья.",
+        "В «МераКадр» всё объединено в браузере: квадратный эталон любого размера от половины миллиметра до десяти метров или отрезок по линейке, компенсация наклона, автообводка, единый масштаб и выгрузка отчётов."
+      ],
+      tip: "Укажи на красную строку «МераКадр» внизу таблицы. Источники: ImageJ и LeafByte (2020)."
+    },
+    {
+      t: "Что реализовано",
+      s: 30,
+      p: [
+        "Поддерживаются пакетная загрузка, перетаскивание и импорт целых папок с сохранением вложенной структуры.",
+        "Квадратный эталон находится автоматически средствами OpenCV примерно за треть секунды. Размер стороны можно поменять в миллиметрах или сантиметрах и применить ко всей папке кнопкой «Ко всем».",
+        "Главный кроссплатформенный сценарий: снимок делается на смартфоне и через личный аккаунт автоматически появляется на компьютере для детальной проверки и экспорта в CSV или JPG."
+      ],
+      tip: "Не перечисляй каждый пункт со слайда — выдели три фишки: папки, произвольный квадрат и связку телефон → ПК."
+    },
+    {
+      t: "Живая демонстрация",
+      s: 75,
+      demo: true,
+      p: [
+        "Покажу приложение вживую на сайте merakadr.ru.",
+        "В папке «Лист А4» — три реальные фотографии со смартфона под разными углами с квадратом 100 миллиметров. Даже при наклоне до 47 градусов расчёт держится около эталонных 62 370 квадратных миллиметров.",
+        "В папке «Родинки» квадрат 10 миллиметров найден автоматически — достаточно выбрать инструмент «Авто» и один раз нажать внутри объекта.",
+        "В папке «Раны свиней» собраны пять сроков наблюдения по линейке 50 миллиметров. Нажимаю «Масштабирование» — все пять кадров выстраиваются в одном масштабе, и сразу видно сокращение площади на 71 процент."
+      ],
+      tip: "Порядок кликов: «Открыть редактор» → 1) «Лист А4» (показать наклон) → 2) «Родинки» (клик «Авто» на 03_родинка_06) → 3) «Раны свиней» → кнопка «Масштабирование»."
+    },
+    {
+      t: "Проверка точности и надёжности",
+      s: 36,
+      p: [
+        "Точность подтверждена двумя независимыми проверками. На 58 объектах в 33 сценах Blender с наклоном, тенями и размытием средняя ошибка составила 0,836 процента по известным контурам и 0,703 процента при автообводке — ни один замер не превысил порог в 3 процента.",
+        "На реальных фото листа А4 со смартфона отклонения составили от половины до 2,8 процента, тогда как без поправки наклона ошибка достигала почти 39 процентов.",
+        "Надёжность подтверждают 345 автотестов и сквозная проверка синхронизации в Chromium."
+      ],
+      tip: "Источник: РПЗ, раздел 3. Если спросят про ограничения: эталон и объект должны лежать в одной плоскости."
+    },
+    {
+      t: "Стек и архитектура",
+      s: 20,
+      p: [
+        "Архитектура построена по клиент-серверной схеме. Интерфейс написан на React и TypeScript с адаптацией под экраны компьютера и смартфона.",
+        "Серверная часть на Python с FastAPI использует библиотеку OpenCV для поиска эталона и учёта перспективы, а пользовательские библиотеки изолированы и защищены авторизацией."
+      ]
+    },
+    {
+      t: "Структура данных",
+      s: 28,
+      p: [
+        "Модель данных вынесена на первый лист графической части и содержит шесть связанных сущностей: учётные записи и сеансы, папки, снимки, калибровки и измерения.",
+        "Важное решение — разделить калибровку и измерения. В calibrations хранится один активный эталон снимка, а в measurements — все обведённые на нём области. Поэтому при смене эталона все площади пересчитываются автоматически без повторной обводки."
+      ],
+      tip: "Покажи на красные таблицы справа (calibrations и measurements) и Лист 1."
+    },
+    {
+      t: "Заключение",
+      s: 17,
+      p: [
+        "Цель курсового проекта достигнута: веб-приложение «МераКадр» разработано, развёрнуто в сети и прошло испытания точности.",
+        "По QR-кодам на экране можно открыть рабочее приложение и исходный код на GitHub. Спасибо за внимание, готов ответить на вопросы."
+      ],
+      tip: "Оставь слайд 10 на экране и переключись в телефоне на вкладку «Вопросы»."
+    }
+  ];
+
+  const QA = [
+    [
+      "Как приложение учитывает наклон камеры и корректирует площадь?",
+      "В реальности эталон — правильный квадрат с известной стороной, а при наклоне камеры на фото он искажается в трапецию. По четырём углам эталона (и при наличии — по краям листа под ним) функции OpenCV вычисляют перспективное преобразование плоскости. Затем все точки обведённого контура переводятся из пикселей в миллиметры на «выпрямленной» плоскости, после чего вычисляется площадь многоугольника."
+    ],
+    [
+      "Как работает автовыделение (кнопка «Авто»)?",
+      "По принципу «волшебной палочки»: пользователь кликает внутри объекта, программа берёт цвет этой точки и собирает вокруг похожие пиксели, пока не упрётся в резкую границу с фоном. Сравнение идёт в цветовой модели LAB, где яркость (тени и блики) отделена от оттенка, поэтому тени меньше мешают выделить объект целиком. По краю найденной области строится контур, который при желании можно поправить вручную."
+    ],
+    [
+      "Чем отличаются таблицы calibrations и measurements?",
+      "calibrations хранит один активный эталон и масштаб снимка (связь 1 → 0..1), а measurements — все обведённые на этом снимке области и их площади (связь 1 → M). Если поменять размер эталона или поправить его углы, все контуры снимка пересчитываются автоматически без повторной обводки."
+    ],
+    [
+      "Чем «МераКадр» отличается от ImageJ и LeafByte?",
+      "ImageJ — настольный пакет на Java, где масштаб задаётся отрезком вручную без коррекции наклона и без синхронизации устройств. LeafByte работает только на iOS и рассчитан на листья. «МераКадр» запускается в любом браузере на ПК и телефоне, компенсирует наклон по квадрату любого размера, сравнивает серии в одном масштабе и синхронизирует снимки между устройствами."
+    ],
+    [
+      "Можно ли использовать квадратный эталон не 10 мм, а другого размера?",
+      "Да. По умолчанию используется квадрат 10 мм, но в панели «Квадрат» можно задать любую сторону от 0,5 мм до 10 м в миллиметрах или сантиметрах — например, 100 мм для крупных предметов — и кнопкой «Ко всем» применить её ко всей папке."
+    ],
+    [
+      "Зачем в приложении нужны регистрация и вход?",
+      "Личный аккаунт связывает смартфон и компьютер: снимок, сделанный на телефоне, автоматически появляется в библиотеке на ПК уже откалиброванным, а чужие файлы защищены проверкой доступа на сервере."
+    ],
+    [
+      "Как проверяются поля при регистрации и как хранятся пароли?",
+      "На клиенте и на сервере проверяются формат email, длина пароля от 8 символов с буквами и цифрами, совпадение подтверждения и уникальность адреса. Пароли хранятся не в открытом виде, а как хеш PBKDF2-SHA256 с индивидуальной солью."
+    ],
+    [
+      "Что показывают цифры 0,836%, 0,703% и тест на листе А4?",
+      "На 58 контрольных объектах Blender средняя ошибка составила 0,836% по известным контурам и 0,703% при автообводке — все 58 замеров уложились в порог 3%. На реальных фото листа А4 со смартфона с квадратом 100 мм под углом до 47° отклонения составили +0,56%, −2,82% и −1,10% против −38,73% без поправки наклона."
+    ],
+    [
+      "Какие есть ограничения у метода?",
+      "Эталон и измеряемый объект должны лежать в одной плоскости, а граница объекта — визуально отличаться от фона. При необходимости углы эталона или вершины контура всегда можно поправить вручную с лупой ×3."
+    ],
+    [
+      "Как хранятся данные на сервере и почему без отдельной СУБД?",
+      "Снимки и структурированные метаданные хранятся в изолированном каталоге данных с атомарной записью на диск — это упрощает локальный запуск, перенос и резервное копирование. При этом логическая модель из 6 таблиц спроектирована реляционно, и при росте нагрузки слой хранения переносится в SQLite или PostgreSQL без изменения API."
+    ],
+    [
+      "Как подтверждена кроссплатформенность?",
+      "Приложение работает в браузере на ПК и смартфоне без установки. Пройдены сборка TypeScript/Vite, 324 серверных и 21 клиентский автотест, а также сквозная проверка на экранах 1440×900 и 390×844 в Chromium."
+    ]
+  ];
+
+  const pad = (n) => String(n).padStart(2, '0');
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const totalSec = SPEECH.reduce((a, x) => a + x.s, 0);
+
+  const jumpBar = document.getElementById('jumpBar');
+  const viewSlide = document.getElementById('viewSlide');
+  const viewAll = document.getElementById('viewAll');
+  const viewQa = document.getElementById('viewQa');
+  const qaList = document.getElementById('qaList');
+  const mainEl = document.getElementById('main');
+  const footerNav = document.getElementById('footerNav');
+  const prevBtn = document.getElementById('prevBtn');
+  const nextBtn = document.getElementById('nextBtn');
+  const tabs = Array.from(document.querySelectorAll('.tab'));
+
+  let cur = 0;
+  let mode = 'slide';
+
+  // Восстановление слайда из хеша
+  const mHash = /^#s(\d{1,2})$/.exec(location.hash);
+  if (mHash) cur = Math.min(SPEECH.length - 1, Math.max(0, Number(mHash[1]) - 1));
+
+  // Размер шрифта
+  let fs = Number(localStorage.getItem('mk_speech_fs')) || 21;
+  const applyFs = () => {
+    fs = Math.min(28, Math.max(16, fs));
+    document.documentElement.style.setProperty('--fs', fs + 'px');
+    try { localStorage.setItem('mk_speech_fs', String(fs)); } catch (_) {}
+  };
+  applyFs();
+  document.getElementById('fontDec').onclick = () => { fs -= 2; applyFs(); };
+  document.getElementById('fontInc').onclick = () => { fs += 2; applyFs(); };
+
+  // Кнопки быстрого прыжка 1..10
+  const jumpBtns = SPEECH.map((_, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = String(i + 1);
+    b.setAttribute('aria-label', `Слайд ${i + 1}`);
+    b.onclick = () => { setMode('slide'); go(i); };
+    jumpBar.appendChild(b);
+    return b;
+  });
+
+  function renderSlide() {
+    const x = SPEECH[cur];
+    const nextSlide = SPEECH[cur + 1];
+    viewSlide.innerHTML = `
+      <div class="slide-meta">
+        <span class="slide-num"><strong>${pad(cur + 1)} / ${pad(SPEECH.length)}</strong>Слайд</span>
+        <span class="slide-time">≈ ${x.s} с</span>
+      </div>
+      <h1 class="slide-title">${esc(x.t)}</h1>
+      <div class="speech-body">
+        ${x.p.map((p) => `<p>${esc(p)}</p>`).join('')}
+      </div>
+      ${x.tip ? `<aside class="tip-box${x.demo ? ' demo' : ''}"><span class="tip-label">${x.demo ? 'План показа' : 'Подсказка'}</span><p class="tip-text">${esc(x.tip)}</p></aside>` : ''}
+      ${nextSlide
+        ? `<div class="next-hint">Далее → <span>${pad(cur + 2)} · ${esc(nextSlide.t)}</span></div>`
+        : `<div class="next-hint">Финал → <span>Переходи к вопросам комиссии</span></div>`}
+    `;
+    jumpBtns.forEach((b, i) => {
+      b.classList.toggle('current', i === cur);
+      b.classList.toggle('done', i < cur);
+    });
+    prevBtn.disabled = cur === 0;
+    if (cur === SPEECH.length - 1) {
+      nextBtn.textContent = 'К вопросам комиссии →';
+      nextBtn.classList.add('to-qa');
+    } else {
+      nextBtn.textContent = `Слайд ${cur + 2} →`;
+      nextBtn.classList.remove('to-qa');
+    }
+    try { history.replaceState(null, '', '#s' + (cur + 1)); } catch (_) {}
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+
+  function renderAll() {
+    viewAll.innerHTML = SPEECH.map((x, i) => `
+      <article class="all-item${i === cur ? ' is-cur' : ''}" data-idx="${i}">
+        <div class="all-head">
+          <h2><span class="n">${pad(i + 1)}</span>${esc(x.t)}</h2>
+          <span class="s">≈ ${x.s} с</span>
+        </div>
+        ${x.p.map((p) => `<p>${esc(p)}</p>`).join('')}
+        ${x.tip ? `<aside class="tip-box${x.demo ? ' demo' : ''}"><span class="tip-label">${x.demo ? 'План показа' : 'Подсказка'}</span><p class="tip-text">${esc(x.tip)}</p></aside>` : ''}
+      </article>
+    `).join('');
+  }
+
+  function renderQa() {
+    qaList.innerHTML = QA.map(([q, a]) => `
+      <details class="qa-item">
+        <summary>${esc(q)}</summary>
+        <div class="qa-ans">${esc(a)}</div>
+      </details>
+    `).join('');
+  }
+  renderQa();
+
+  let allOpen = false;
+  const qaToggleAll = document.getElementById('qaToggleAll');
+  qaToggleAll.onclick = () => {
+    allOpen = !allOpen;
+    qaList.querySelectorAll('details').forEach((d) => { d.open = allOpen; });
+    qaToggleAll.textContent = allOpen ? 'Свернуть все' : 'Раскрыть все';
+  };
+
+  function setMode(nextMode) {
+    mode = nextMode;
+    tabs.forEach((t) => {
+      const on = t.dataset.mode === mode;
+      t.classList.toggle('active', on);
+      t.setAttribute('aria-selected', String(on));
+    });
+    viewSlide.hidden = mode !== 'slide';
+    viewAll.hidden = mode !== 'all';
+    viewQa.hidden = mode !== 'qa';
+    jumpBar.hidden = mode !== 'slide';
+    footerNav.hidden = mode !== 'slide';
+    mainEl.classList.toggle('no-footer', mode !== 'slide');
+    if (mode === 'all') {
+      renderAll();
+      const target = viewAll.querySelector(`[data-idx="${cur}"]`);
+      if (target) target.scrollIntoView({ block: 'start' });
+    } else if (mode === 'slide') {
+      renderSlide();
+    } else {
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    }
+  }
+
+  tabs.forEach((t) => { t.onclick = () => setMode(t.dataset.mode); });
+
+  function go(idx) {
+    cur = Math.min(SPEECH.length - 1, Math.max(0, idx));
+    renderSlide();
+  }
+
+  prevBtn.onclick = () => go(cur - 1);
+  nextBtn.onclick = () => {
+    if (cur === SPEECH.length - 1) setMode('qa');
+    else go(cur + 1);
+  };
+
+  // Свайпы влево/вправо на смартфоне
+  let sx = 0, sy = 0;
+  viewSlide.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1) return;
+    sx = e.touches[0].clientX;
+    sy = e.touches[0].clientY;
+  }, { passive: true });
+  viewSlide.addEventListener('touchend', (e) => {
+    if (mode !== 'slide' || e.changedTouches.length !== 1) return;
+    const dx = e.changedTouches[0].clientX - sx;
+    const dy = e.changedTouches[0].clientY - sy;
+    if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      if (dx < 0 && cur < SPEECH.length - 1) go(cur + 1);
+      else if (dx > 0 && cur > 0) go(cur - 1);
+    }
+  }, { passive: true });
+
+  // Стрелки клавиатуры (если открыть на планшете/ноутбуке)
+  addEventListener('keydown', (e) => {
+    if (mode !== 'slide') return;
+    if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); nextBtn.click(); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); go(cur - 1); }
+  });
+
+  // Таймер выступления (старт/пауза по клику)
+  const timerBtn = document.getElementById('timerBtn');
+  const timerVal = document.getElementById('timerVal');
+  const timerReset = document.getElementById('timerReset');
+  let elapsedMs = 0, startedAt = 0, running = false, tickId = 0;
+
+  function renderTimer() {
+    const ms = elapsedMs + (running ? performance.now() - startedAt : 0);
+    const sec = Math.floor(ms / 1000);
+    timerVal.textContent = `${pad(Math.floor(sec / 60))}:${pad(sec % 60)}`;
+    timerBtn.classList.toggle('running', running);
+    timerBtn.classList.toggle('warn', sec >= totalSec - 20 && sec <= totalSec + 15);
+    timerBtn.classList.toggle('over', sec > totalSec + 15);
+  }
+  timerBtn.onclick = () => {
+    if (running) {
+      elapsedMs += performance.now() - startedAt;
+      running = false;
+      clearInterval(tickId);
+    } else {
+      startedAt = performance.now();
+      running = true;
+      tickId = setInterval(renderTimer, 250);
+    }
+    renderTimer();
+  };
+  timerReset.onclick = () => {
+    elapsedMs = 0;
+    startedAt = performance.now();
+    renderTimer();
+  };
+  renderTimer();
+
+  // Защита от погасания экрана во время защиты (Wake Lock API)
+  const wakeBadge = document.getElementById('wakeBadge');
+  let wakeLock = null;
+  async function requestWake() {
+    if (!('wakeLock' in navigator)) return;
+    try {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeBadge.hidden = false;
+      wakeLock.addEventListener('release', () => { wakeBadge.hidden = true; });
+    } catch (_) {}
+  }
+  requestWake();
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) requestWake();
+  });
+
+  renderSlide();
+})();
+</script>
+</body>
+</html>
