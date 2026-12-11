@@ -117,17 +117,14 @@ body {
 }
 [hidden] { display: none !important; }
 
-/* Фон: анимированная шёлковая лента + деликатная лабораторная сетка и виньетка */
-#stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
-.vignette {
+/* Фон: анимированная шёлковая лента (сетка и виньетка запекаются в канву) */
+#stage {
   position: fixed;
   inset: 0;
-  pointer-events: none;
-  background:
-    linear-gradient(rgb(100 149 237 / .04) 1px, transparent 1px),
-    linear-gradient(90deg, rgb(100 149 237 / .04) 1px, transparent 1px),
-    radial-gradient(ellipse at 50% 48%, rgba(3, 6, 26, .18) 28%, rgba(2, 4, 16, .72) 100%);
-  background-size: 36px 36px, 36px 36px, 100% 100%;
+  width: 100%;
+  height: 100%;
+  display: block;
+  transform: translateZ(0);
 }
 
 /* Кадр 16:9 по центру окна */
@@ -137,20 +134,35 @@ body {
   top: 50%;
   width: calc(var(--u) * 100);
   height: calc(var(--u) * 56.25);
-  transform: translate(-50%, -50%);
+  transform: translate3d(-50%, -50%, 0);
+  contain: layout style;
 }
-.slide { position: absolute; inset: 0; visibility: hidden; pointer-events: none; transition: visibility 0s .48s; }
-.slide.on { visibility: visible; pointer-events: auto; transition: none; }
+.slide {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+  pointer-events: none;
+  contain: layout style;
+}
+.slide.on, .slide.leaving { visibility: visible; }
+.slide.on { pointer-events: auto; }
 .in {
   opacity: 0;
-  transform: translate3d(0, calc(var(--u) * 1.1), 0);
-  transition: opacity .38s cubic-bezier(.4, 0, .2, 1), transform .42s cubic-bezier(.4, 0, .2, 1);
+  transform: translate3d(0, calc(var(--u) * .95), 0);
+}
+.slide.leaving .in {
+  opacity: 0;
+  transform: translate3d(0, calc(var(--u) * -.45), 0);
+  will-change: opacity, transform;
+  transition: opacity .28s cubic-bezier(.4, 0, 1, 1), transform .3s cubic-bezier(.4, 0, 1, 1);
+  transition-delay: 0s;
 }
 .slide.on .in {
   opacity: 1;
   transform: translate3d(0, 0, 0);
-  transition: opacity .82s cubic-bezier(.22, 1, .36, 1), transform .95s cubic-bezier(.16, 1, .3, 1);
-  transition-delay: calc(var(--d, 0) * 75ms + 200ms);
+  will-change: opacity, transform;
+  transition: opacity .68s cubic-bezier(.22, 1, .36, 1), transform .82s cubic-bezier(.16, 1, .3, 1);
+  transition-delay: calc(var(--d, 0) * 60ms + 140ms);
 }
 
 /* Безопасная зона слайда: вертикальное центрирование, без наезда на логотип и навигацию */
@@ -202,7 +214,7 @@ h3 {
   background: var(--surface);
   border: 1px solid var(--surface-border);
   border-radius: calc(var(--u) * .35);
-  box-shadow: 0 calc(var(--u) * .7) calc(var(--u) * 2.0) rgba(1, 3, 14, .42);
+  box-shadow: 0 8px 20px rgba(1, 3, 14, .34);
 }
 
 /* Полоса-резюме / примечание внизу слайда */
@@ -606,14 +618,14 @@ h3 {
   letter-spacing: -.01em;
   text-decoration: none;
   pointer-events: auto;
-  box-shadow: 0 calc(var(--u) * 1.0) calc(var(--u) * 3.0) rgba(250, 1, 65, .22);
+  box-shadow: 0 10px 26px rgba(250, 1, 65, .24);
   transition: background .2s, border-color .2s, transform .2s, box-shadow .2s;
 }
 .launch-btn:hover {
   background: linear-gradient(135deg, rgba(250, 1, 65, .38), rgba(81, 112, 255, .32));
   border-color: var(--red-hi);
-  transform: translateY(-2px);
-  box-shadow: 0 calc(var(--u) * 1.2) calc(var(--u) * 3.6) rgba(250, 1, 65, .34);
+  transform: translate3d(0, -2px, 0);
+  box-shadow: 0 12px 30px rgba(250, 1, 65, .34);
 }
 .launch-btn:focus-visible { outline: 2px solid var(--sky); outline-offset: 5px; }
 .launch-arrow { font-family: var(--mono); color: var(--red-hi); }
@@ -904,8 +916,8 @@ h3 {
 /* 7 — Проверка расчёта площади */
 .orbits { position: absolute; left: 24.2%; top: 50%; width: 0; height: 0; pointer-events: none; }
 .orbits svg { position: absolute; left: calc(var(--u) * -23); top: calc(var(--u) * -23); width: calc(var(--u) * 46); height: calc(var(--u) * 46); overflow: visible; }
-.slide.on .spin { animation: spin 46s linear infinite; transform-origin: 50% 50%; transform-box: fill-box; }
-@keyframes spin { to { transform: rotate(360deg); } }
+.slide.on .orbits .spin { animation: spin 46s linear infinite; will-change: transform; }
+@keyframes spin { from { transform: rotate3d(0, 0, 1, 0deg); } to { transform: rotate3d(0, 0, 1, 360deg); } }
 
 .test-layout {
   display: grid;
@@ -1079,7 +1091,6 @@ h3 {
 .close-mark {
   width: calc(var(--u) * 4.8);
   height: calc(var(--u) * 4.8);
-  filter: drop-shadow(0 0 calc(var(--u) * 1.4) rgba(250, 1, 65, .4));
 }
 .close-title {
   margin: 0;
@@ -1114,18 +1125,18 @@ h3 {
   color: var(--fg);
   text-decoration: none;
   pointer-events: auto;
-  box-shadow: 0 calc(var(--u) * .8) calc(var(--u) * 2.4) rgba(1, 3, 14, .5);
+  box-shadow: 0 8px 22px rgba(1, 3, 14, .42);
   transition: border-color .2s, background .2s, transform .2s;
 }
 .qr-card.accent { border-top-color: var(--red); }
-.qr-card:hover { border-color: var(--red-hi); background: rgba(250, 1, 65, .14); transform: translateY(-2px); }
+.qr-card:hover { border-color: var(--red-hi); background: rgba(250, 1, 65, .14); transform: translate3d(0, -2px, 0); }
 .qr-card:focus-visible { outline: 2px solid var(--sky); outline-offset: 4px; }
 .qr-box {
   width: calc(var(--u) * 13.8);
   height: calc(var(--u) * 13.8);
   border-radius: calc(var(--u) * .45);
   overflow: hidden;
-  box-shadow: 0 calc(var(--u) * .4) calc(var(--u) * 1.4) rgba(0, 0, 0, .45);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, .38);
 }
 .qr-box svg { display: block; width: 100%; height: 100%; }
 .qr-card strong { font: 700 calc(var(--u) * 1.42)/1.2 var(--display); color: var(--fg); }
@@ -1139,10 +1150,9 @@ h3 {
   top: calc(env(safe-area-inset-top, 0px) + 20px);
   width: clamp(46px, 3.8vw, 72px);
   height: clamp(46px, 3.8vw, 72px);
-  filter: drop-shadow(0 0 10px rgba(250, 1, 65, .42));
-  transition: opacity .35s ease;
+  transition: opacity .32s ease;
 }
-body[data-slide="10"] .logo { opacity: 0; pointer-events: none; }
+.logo.is-hidden { opacity: 0; pointer-events: none; }
 .tools {
   right: max(24px, env(safe-area-inset-right, 0px) + 16px);
   top: calc(env(safe-area-inset-top, 0px) + 22px);
@@ -1211,7 +1221,8 @@ body[data-slide="10"] .logo { opacity: 0; pointer-events: none; }
   background: linear-gradient(90deg, var(--red-deep), var(--red));
   transform-origin: left;
   transform: scaleX(.1);
-  transition: transform 1s cubic-bezier(.16, 1, .3, 1);
+  will-change: transform;
+  transition: transform .72s cubic-bezier(.16, 1, .3, 1);
   z-index: 3;
 }
 
@@ -1321,7 +1332,7 @@ body.editing .slide.on, body.editing .slide.on * { pointer-events: auto; }
 body.editing [data-k] { outline: 1px dashed rgba(100, 149, 237, .65); outline-offset: 3px; border-radius: 3px; cursor: text; user-select: text; -webkit-user-select: text; }
 body.editing [data-k]:hover { outline-color: var(--sky); background: rgba(81, 112, 255, .1); }
 body.editing [data-k]:focus { outline: 2px solid var(--sky); background: rgba(81, 112, 255, .16); }
-body.editing .slide.on .in { opacity: 1; transform: none; }
+body.editing .slide.on .in { opacity: 1; transform: none; will-change: auto; }
 .editbar {
   position: fixed;
   z-index: 6;
@@ -1336,24 +1347,21 @@ body.editing .slide.on .in { opacity: 1; transform: none; }
   max-width: calc(100% - 32px);
   padding: 8px 8px 8px 16px;
   border-radius: 999px;
-  background: rgba(3, 6, 26, .94);
+  background: rgba(4, 8, 28, .97);
   border: 1px solid rgba(100, 149, 237, .5);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  box-shadow: 0 10px 40px rgba(0, 0, 0, .5);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .48);
 }
 .editbar .msg { font: 500 13px/1.3 var(--mono); color: var(--fg2); letter-spacing: .02em; }
 
 @media (prefers-reduced-motion: reduce) {
-  .in, .slide.on .in, .progress, .dots button::after { transition-duration: .01s !important; transition-delay: 0s !important; }
-  .slide.on .spin { animation: none; }
+  .in, .slide.on .in, .slide.leaving .in, .progress, .dots button::after { transition-duration: .01s !important; transition-delay: 0s !important; }
+  .slide.on .orbits .spin { animation: none; }
 }
 </style>
 </head>
 <body>
 
 <canvas id="stage" aria-hidden="true"></canvas>
-<div class="vignette"></div>
 <main class="frame" id="frame"></main>
 
 <svg class="chrome logo" viewBox="-12 -12 504 484" aria-hidden="true">
@@ -1417,12 +1425,14 @@ body.editing .slide.on .in { opacity: 1; transform: none; }
   const pad = (n) => String(n).padStart(2, '0');
   const parseNum = (s) => parseFloat(String(s ?? '0').replace(/\s+/g, '').replace(',', '.')) || 0;
 
-  // ——— анимированный фон: шёлковые волны, оптимизировано под 60 fps в Safari и Chrome
-  const N = 8, SAMPLES = 88, STRANDS = 18;
+  // ——— анимированный фон: нулевые аллокации в кадре, кэш фона/виньетки и адаптивный FPS
+  const N = 8, SAMPLES = 56, HALF_STRANDS = 6, RIBBONS = 3;
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const cv = document.getElementById('stage'), ctx = cv.getContext('2d', { alpha: false });
+  const bgCanvas = document.createElement('canvas'), bctx = bgCanvas.getContext('2d', { alpha: false });
+  const vigCanvas = document.createElement('canvas'), vctx = vigCanvas.getContext('2d');
   const glow = document.createElement('canvas'), gctx = glow.getContext('2d');
-  let W = 0, H = 0, dpr = 1, aspect = 1.78;
+  let winW = 1, winH = 1, cW = 1, cH = 1, aspect = 1.78;
   const line = (pts, dx = 0, dy = 0) => pts.map(([x, y]) => ({ x: x + dx, y: y + dy }));
   const ring = (cx, cy, r, a, start = -Math.PI / 2) =>
     Array.from({ length: N }, (_, i) => { const t = start + i * 2 * Math.PI / (N - 1); return { x: cx + r * Math.cos(t), y: cy + r * Math.sin(t) * a }; });
@@ -1479,98 +1489,222 @@ body.editing .slide.on .in { opacity: 1; transform: none; }
   const COUNT = TARGETS.length;
 
   const clone = (rs) => rs.map((r) => ({ p: r.p.map((q) => ({ x: q.x, y: q.y })), w: r.w, tw: r.tw, al: r.al }));
+  const copyState = (dst, src) => {
+    for (let r = 0; r < RIBBONS; r++) {
+      const D = dst[r], S = src[r];
+      for (let i = 0; i < N; i++) { D.p[i].x = S.p[i].x; D.p[i].y = S.p[i].y; }
+      D.w = S.w; D.tw = S.tw; D.al = S.al;
+    }
+  };
   let cur = 0, from = clone(TARGETS[0]), to = TARGETS[0], t0 = 0, dur = 1, shown = clone(TARGETS[0]);
-  const DUR = reduce ? 450 : 1900;
+  const DUR = reduce ? 350 : 1650;
   const ease = (x) => x < .5 ? 16 * x * x * x * x * x : 1 - Math.pow(-2 * x + 2, 5) / 2;
 
-  let bgGrad = null;
+  // Предрасчёт базиса Catmull-Rom и параметров нитей (один раз при загрузке)
+  const spI0 = new Uint8Array(SAMPLES), spI1 = new Uint8Array(SAMPLES), spI2 = new Uint8Array(SAMPLES), spI3 = new Uint8Array(SAMPLES);
+  const spB0 = new Float32Array(SAMPLES), spB1 = new Float32Array(SAMPLES), spB2 = new Float32Array(SAMPLES), spB3 = new Float32Array(SAMPLES);
+  const uPi = new Float32Array(SAMPLES), u7 = new Float32Array(SAMPLES);
+  for (let s = 0; s < SAMPLES; s++) {
+    const un = s / (SAMPLES - 1);
+    uPi[s] = un * Math.PI;
+    u7[s] = un * 7;
+    const u = un * (N - 1);
+    const i = Math.min(Math.floor(u), N - 2);
+    const f = u - i, f2 = f * f, f3 = f2 * f;
+    spI0[s] = Math.max(i - 1, 0);
+    spI1[s] = i;
+    spI2[s] = i + 1;
+    spI3[s] = Math.min(i + 2, N - 1);
+    spB0[s] = 0.5 * (-f + 2 * f2 - f3);
+    spB1[s] = 0.5 * (2 - 5 * f2 + 3 * f3);
+    spB2[s] = 0.5 * (f + 4 * f2 - 3 * f3);
+    spB3[s] = 0.5 * (-f2 + f3);
+  }
+  const strandS = new Float32Array(HALF_STRANDS);
+  const strandColor = new Array(HALF_STRANDS);
+  const strandBaseA = new Float32Array(HALF_STRANDS);
+  for (let k2 = 0; k2 < HALF_STRANDS; k2++) {
+    const s = (k2 / (HALF_STRANDS * 2 - 1)) * 2 - 1;
+    const edge = s * s;
+    strandS[k2] = s;
+    strandColor[k2] = `rgb(255,${Math.round(24 + 70 * edge * edge)},${Math.round(64 + 40 * edge)})`;
+    strandBaseA[k2] = 0.042 + 0.185 * edge;
+  }
+  const px = new Float32Array(N), py = new Float32Array(N);
+  const rX = Array.from({ length: RIBBONS }, () => new Float32Array(SAMPLES));
+  const rY = Array.from({ length: RIBBONS }, () => new Float32Array(SAMPLES));
+  const rNx = Array.from({ length: RIBBONS }, () => new Float32Array(SAMPLES));
+  const rNy = Array.from({ length: RIBBONS }, () => new Float32Array(SAMPLES));
+  const ox = new Float32Array(SAMPLES), oy = new Float32Array(SAMPLES);
+
   function resize() {
-    dpr = 1;
-    W = innerWidth; H = innerHeight; aspect = W / H;
-    cv.width = W; cv.height = H;
-    glow.width = Math.max(1, Math.round(W / 8)); glow.height = Math.max(1, Math.round(H / 8));
+    winW = Math.max(1, innerWidth);
+    winH = Math.max(1, innerHeight);
+    aspect = winW / winH;
+    const scale = Math.min(1, 1280 / Math.max(winW, winH));
+    cW = Math.max(1, Math.round(winW * scale));
+    cH = Math.max(1, Math.round(winH * scale));
+    cv.width = cW; cv.height = cH;
+    bgCanvas.width = cW; bgCanvas.height = cH;
+    vigCanvas.width = cW; vigCanvas.height = cH;
+    glow.width = Math.max(1, Math.round(cW / 12));
+    glow.height = Math.max(1, Math.round(cH / 12));
     TARGETS = shapes(aspect); to = TARGETS[cur];
-    bgGrad = ctx.createRadialGradient(W * 0.14, H * 0.84, 0, W * 0.14, H * 0.84, Math.max(W, H) * 0.78);
-    bgGrad.addColorStop(0, 'rgba(18, 44, 132, .48)'); bgGrad.addColorStop(1, 'rgba(3, 6, 26, 0)');
-  }
 
-  function spline(pts, phase, amp, mx, my) {
-    const P = pts.map((q, i) => ({ x: q.x + Math.sin(phase * 0.9 + i * 1.7) * amp + mx, y: q.y + Math.cos(phase * 0.7 + i * 1.3) * amp * 1.2 + my }));
-    const out = [];
-    for (let s = 0; s < SAMPLES; s++) {
-      const u = s / (SAMPLES - 1) * (P.length - 1), i = Math.min(Math.floor(u), P.length - 2), f = u - i;
-      const p0 = P[Math.max(i - 1, 0)], p1 = P[i], p2 = P[i + 1], p3 = P[Math.min(i + 2, P.length - 1)];
-      const f2 = f * f, f3 = f2 * f;
-      const c = (a, b, c2, d) => 0.5 * ((2 * b) + (-a + c2) * f + (2 * a - 5 * b + 4 * c2 - d) * f2 + (-a + 3 * b - 3 * c2 + d) * f3);
-      out.push({ x: (c(p0.x, p1.x, p2.x, p3.x) * 0.5 + 0.5) * W, y: (c(p0.y, p1.y, p2.y, p3.y) * 0.5 + 0.5) * H });
-    }
-    for (let s = 0; s < SAMPLES; s++) {
-      const a = out[Math.max(s - 1, 0)], b = out[Math.min(s + 1, SAMPLES - 1)];
-      const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy) || 1;
-      out[s].nx = -dy / L; out[s].ny = dx / L;
-    }
-    return out;
-  }
+    // Запекаем градиентный фон один раз при изменении размера окна
+    bctx.fillStyle = '#03061a';
+    bctx.fillRect(0, 0, cW, cH);
+    const g = bctx.createRadialGradient(cW * 0.14, cH * 0.84, 0, cW * 0.14, cH * 0.84, Math.max(cW, cH) * 0.78);
+    g.addColorStop(0, 'rgba(18, 44, 132, .48)');
+    g.addColorStop(1, 'rgba(3, 6, 26, 0)');
+    bctx.fillStyle = g;
+    bctx.fillRect(0, 0, cW, cH);
 
-  let flowT = 0, last = performance.now(), mxs = 0, mys = 0, mx = 0, my = 0, running = true;
-  function frame(now) {
-    if (!running) return;
-    const dt = Math.min(64, now - last); last = now;
-    const k = Math.min(1, (now - t0) / dur), e = ease(k);
-    flowT += dt * 0.0003 * (reduce ? 0.15 : 1 + 1.65 * Math.sin(Math.PI * k));
-    mxs += (mx - mxs) * 0.04; mys += (my - mys) * 0.04;
-    for (let r = 0; r < shown.length; r++) {
-      const A = from[r], B = to[r], S = shown[r];
-      for (let i = 0; i < N; i++) { S.p[i].x = A.p[i].x + (B.p[i].x - A.p[i].x) * e; S.p[i].y = A.p[i].y + (B.p[i].y - A.p[i].y) * e; }
-      S.w = A.w + (B.w - A.w) * e; S.tw = A.tw + (B.tw - A.tw) * e; S.al = A.al + (B.al - A.al) * e;
-    }
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.fillStyle = '#03061a'; ctx.fillRect(0, 0, W, H);
-    if (bgGrad) { ctx.fillStyle = bgGrad; ctx.fillRect(0, 0, W, H); }
+    // Запекаем виньетку и тонкую лабораторную сетку в единый кэш
+    vctx.clearRect(0, 0, cW, cH);
+    vctx.save();
+    vctx.translate(cW * 0.5, cH * 0.48);
+    vctx.scale(cW * 0.71, cH * 0.735);
+    const vg = vctx.createRadialGradient(0, 0, 0.28, 0, 0, 1);
+    vg.addColorStop(0, 'rgba(3, 6, 26, .18)');
+    vg.addColorStop(1, 'rgba(2, 4, 16, .72)');
+    vctx.fillStyle = vg;
+    vctx.fillRect(-2, -2, 4, 4);
+    vctx.restore();
+    const step = Math.max(18, Math.round(36 * scale));
+    vctx.fillStyle = 'rgba(100, 149, 237, .042)';
+    for (let x = 0; x < cW; x += step) vctx.fillRect(x, 0, 1, cH);
+    for (let y = 0; y < cH; y += step) vctx.fillRect(0, y, cW, 1);
 
-    const base = Math.min(W, H);
-    const curves = shown.map((S, r) => spline(S.p, flowT * 6 + r * 2.1, reduce ? 0 : 0.03, mxs * 0.025 * (r + 1), mys * 0.025 * (r + 1)));
-
-    gctx.setTransform(1, 0, 0, 1, 0, 0); gctx.clearRect(0, 0, glow.width, glow.height);
-    gctx.setTransform(glow.width / W, 0, 0, glow.height / H, 0, 0);
-    gctx.lineCap = 'round'; gctx.lineJoin = 'round';
-    curves.forEach((c, r) => {
-      const S = shown[r];
-      gctx.strokeStyle = `rgba(213, 17, 72, ${0.44 * S.al})`; gctx.lineWidth = S.w * base * 1.18;
-      gctx.beginPath(); c.forEach((q, i) => i ? gctx.lineTo(q.x, q.y) : gctx.moveTo(q.x, q.y)); gctx.stroke();
-    });
-    ctx.globalCompositeOperation = 'lighter';
+    gctx.lineCap = 'round';
+    gctx.lineJoin = 'round';
+    gctx.strokeStyle = '#d51148';
     ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(glow, 0, 0, W, H);
+    lastDraw = 0;
+    wake();
+  }
 
-    ctx.lineWidth = 1.05; ctx.lineCap = 'round';
-    curves.forEach((c, r) => {
-      const S = shown[r], half = S.w * base / 2, ph = flowT * 9 + r * 1.9;
-      for (let k2 = 0; k2 < STRANDS; k2++) {
-        const s = k2 / (STRANDS - 1) * 2 - 1, edge = s * s;
-        ctx.strokeStyle = `rgba(255,${Math.round(24 + 70 * edge * edge)},${Math.round(64 + 40 * edge)},${(0.03 + 0.14 * edge) * S.al})`;
+  function evalSpline(pts, phase, amp, mxOff, myOff, outX, outY, outNx, outNy) {
+    const halfW = cW * 0.5, halfH = cH * 0.5;
+    for (let i = 0; i < N; i++) {
+      const q = pts[i];
+      px[i] = (q.x + Math.sin(phase * 0.9 + i * 1.7) * amp + mxOff) * halfW + halfW;
+      py[i] = (q.y + Math.cos(phase * 0.7 + i * 1.3) * amp * 1.2 + myOff) * halfH + halfH;
+    }
+    for (let s = 0; s < SAMPLES; s++) {
+      const i0 = spI0[s], i1 = spI1[s], i2 = spI2[s], i3 = spI3[s];
+      const b0 = spB0[s], b1 = spB1[s], b2 = spB2[s], b3 = spB3[s];
+      outX[s] = b0 * px[i0] + b1 * px[i1] + b2 * px[i2] + b3 * px[i3];
+      outY[s] = b0 * py[i0] + b1 * py[i1] + b2 * py[i2] + b3 * py[i3];
+    }
+    for (let s = 0; s < SAMPLES; s++) {
+      const a = s > 0 ? s - 1 : 0, b = s < SAMPLES - 1 ? s + 1 : SAMPLES - 1;
+      const dx = outX[b] - outX[a], dy = outY[b] - outY[a];
+      const invL = 1 / (Math.sqrt(dx * dx + dy * dy) || 1);
+      outNx[s] = -dy * invL;
+      outNy[s] = dx * invL;
+    }
+  }
+
+  let flowT = 0, lastDraw = 0, lastMove = 0, mxs = 0, mys = 0, mx = 0, my = 0, running = true, rafId = 0;
+  function wake() {
+    if (running && !rafId) rafId = requestAnimationFrame(frame);
+  }
+  function frame(now) {
+    rafId = 0;
+    if (!running) return;
+    const k = Math.min(1, (now - t0) / dur);
+    const active = k < 1 || (now - lastMove < 700) || Math.abs(mx - mxs) > 0.002 || Math.abs(my - mys) > 0.002;
+    const minStep = active ? 14 : 31; // 60 fps при переходе, 30 fps в покое на любых дисплеях
+    if (lastDraw && now - lastDraw < minStep) {
+      rafId = requestAnimationFrame(frame);
+      return;
+    }
+    const dt = lastDraw ? Math.min(64, Math.max(0, now - lastDraw)) : 16;
+    lastDraw = now;
+
+    const e = ease(k);
+    flowT += dt * 0.0003 * (reduce ? 0.15 : 1 + 1.65 * Math.sin(Math.PI * k));
+    const lerpM = 1 - Math.exp(-dt * 0.0025);
+    mxs += (mx - mxs) * lerpM;
+    mys += (my - mys) * lerpM;
+    for (let r = 0; r < RIBBONS; r++) {
+      const A = from[r], B = to[r], S = shown[r];
+      for (let i = 0; i < N; i++) {
+        S.p[i].x = A.p[i].x + (B.p[i].x - A.p[i].x) * e;
+        S.p[i].y = A.p[i].y + (B.p[i].y - A.p[i].y) * e;
+      }
+      S.w = A.w + (B.w - A.w) * e;
+      S.tw = A.tw + (B.tw - A.tw) * e;
+      S.al = A.al + (B.al - A.al) * e;
+    }
+
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.drawImage(bgCanvas, 0, 0);
+
+    const base = Math.min(cW, cH);
+    const amp = reduce ? 0 : 0.03;
+    for (let r = 0; r < RIBBONS; r++) {
+      evalSpline(shown[r].p, flowT * 6 + r * 2.1, amp, mxs * 0.025 * (r + 1), mys * 0.025 * (r + 1), rX[r], rY[r], rNx[r], rNy[r]);
+    }
+
+    gctx.setTransform(1, 0, 0, 1, 0, 0);
+    gctx.clearRect(0, 0, glow.width, glow.height);
+    gctx.setTransform(glow.width / cW, 0, 0, glow.height / cH, 0, 0);
+    for (let r = 0; r < RIBBONS; r++) {
+      const S = shown[r], rx = rX[r], ry = rY[r], w0 = S.w * base;
+      gctx.beginPath();
+      gctx.moveTo(rx[0], ry[0]);
+      for (let i = 1; i < SAMPLES; i++) gctx.lineTo(rx[i], ry[i]);
+      gctx.globalAlpha = 0.18 * S.al;
+      gctx.lineWidth = w0 * 1.55;
+      gctx.stroke();
+      gctx.globalAlpha = 0.28 * S.al;
+      gctx.lineWidth = w0 * 0.92;
+      gctx.stroke();
+    }
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.drawImage(glow, 0, 0, cW, cH);
+
+    ctx.lineWidth = 1.15;
+    ctx.lineCap = 'round';
+    for (let r = 0; r < RIBBONS; r++) {
+      const S = shown[r], half = S.w * base * 0.5, ph = flowT * 9 + r * 1.9, tw = S.tw, al = S.al;
+      const rx = rX[r], ry = rY[r], rnx = rNx[r], rny = rNy[r];
+      for (let i = 0; i < SAMPLES; i++) {
+        const w = half * Math.cos(uPi[i] * tw + ph) * (0.8 + 0.2 * Math.sin(u7[i] + ph * 1.3));
+        ox[i] = rnx[i] * w;
+        oy[i] = rny[i] * w;
+      }
+      for (let k2 = 0; k2 < HALF_STRANDS; k2++) {
+        const s = strandS[k2], ns = -s;
+        ctx.strokeStyle = strandColor[k2];
+        ctx.globalAlpha = strandBaseA[k2] * al;
         ctx.beginPath();
-        for (let i = 0; i < SAMPLES; i++) {
-          const q = c[i], u = i / (SAMPLES - 1);
-          const off = s * half * Math.cos(u * Math.PI * S.tw + ph) * (0.8 + 0.2 * Math.sin(u * 7 + ph * 1.3));
-          const x = q.x + q.nx * off, y = q.y + q.ny * off;
-          i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
-        }
+        ctx.moveTo(rx[0] + ox[0] * s, ry[0] + oy[0] * s);
+        for (let i = 1; i < SAMPLES; i++) ctx.lineTo(rx[i] + ox[i] * s, ry[i] + oy[i] * s);
+        ctx.moveTo(rx[0] + ox[0] * ns, ry[0] + oy[0] * ns);
+        for (let i = 1; i < SAMPLES; i++) ctx.lineTo(rx[i] + ox[i] * ns, ry[i] + oy[i] * ns);
         ctx.stroke();
       }
-    });
+    }
+
     ctx.globalCompositeOperation = 'source-over';
-    requestAnimationFrame(frame);
+    ctx.globalAlpha = 1;
+    ctx.drawImage(vigCanvas, 0, 0);
+
+    if (!reduce || k < 1) rafId = requestAnimationFrame(frame);
   }
   document.addEventListener('visibilitychange', () => {
     running = !document.hidden;
-    if (running) { last = performance.now(); requestAnimationFrame(frame); }
+    if (running) { lastDraw = 0; wake(); }
+    else if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
   });
 
   // ——— шаблоны слайдов
   const NAMES = ["Тема проекта", "Зачем это нужно", "Цель и задачи", "Постановка задачи", "Реализованные функции", "Демонстрация", "Проверка расчёта", "Стек и архитектура", "Структура данных", "Заключение"];
-  const ORBITS = (style = '', r = 82) => `<div class="orbits" style="${style}"><svg viewBox="-100 -100 200 200" aria-hidden="true"><circle r="98" fill="none" stroke="rgba(236,240,255,.10)" stroke-width=".45"/><circle class="spin" r="${r}" fill="none" stroke="rgba(236,240,255,.28)" stroke-width=".55" stroke-dasharray="1.2 4.8"/><circle cx="0" cy="-${r}" r="1.8" fill="#fa0141"/></svg></div>`;
+  const ORBITS = (style = '', r = 82) => `<div class="orbits" style="${style}"><svg viewBox="-100 -100 200 200" aria-hidden="true"><circle r="98" fill="none" stroke="rgba(236,240,255,.10)" stroke-width=".45"/><circle cx="0" cy="-${r}" r="1.8" fill="#fa0141"/></svg><svg class="spin" viewBox="-100 -100 200 200" aria-hidden="true"><circle r="${r}" fill="none" stroke="rgba(236,240,255,.28)" stroke-width=".55" stroke-dasharray="1.2 4.8"/></svg></div>`;
   const QR_SITE_SVG = `<svg viewBox="0 0 31 31" role="img" aria-label="QR-код https://merakadr.ru"><rect width="31" height="31" rx="1.6" fill="#f4f7ff"/><path d="M12,3h1.03v1.03h-1.03zM13,3h1.03v1.03h-1.03zM14,3h1.03v1.03h-1.03zM17,3h1.03v1.03h-1.03zM19,3h1.03v1.03h-1.03zM16,4h1.03v1.03h-1.03zM18,4h1.03v1.03h-1.03zM11,5h1.03v1.03h-1.03zM14,5h1.03v1.03h-1.03zM15,5h1.03v1.03h-1.03zM19,5h1.03v1.03h-1.03zM11,6h1.03v1.03h-1.03zM16,6h1.03v1.03h-1.03zM17,6h1.03v1.03h-1.03zM11,7h1.03v1.03h-1.03zM12,7h1.03v1.03h-1.03zM14,7h1.03v1.03h-1.03zM15,7h1.03v1.03h-1.03zM17,7h1.03v1.03h-1.03zM11,8h1.03v1.03h-1.03zM12,8h1.03v1.03h-1.03zM15,8h1.03v1.03h-1.03zM17,8h1.03v1.03h-1.03zM18,8h1.03v1.03h-1.03zM11,9h1.03v1.03h-1.03zM13,9h1.03v1.03h-1.03zM15,9h1.03v1.03h-1.03zM17,9h1.03v1.03h-1.03zM19,9h1.03v1.03h-1.03zM11,10h1.03v1.03h-1.03zM13,10h1.03v1.03h-1.03zM17,10h1.03v1.03h-1.03zM3,11h1.03v1.03h-1.03zM5,11h1.03v1.03h-1.03zM6,11h1.03v1.03h-1.03zM7,11h1.03v1.03h-1.03zM8,11h1.03v1.03h-1.03zM9,11h1.03v1.03h-1.03zM14,11h1.03v1.03h-1.03zM18,11h1.03v1.03h-1.03zM19,11h1.03v1.03h-1.03zM21,11h1.03v1.03h-1.03zM22,11h1.03v1.03h-1.03zM23,11h1.03v1.03h-1.03zM24,11h1.03v1.03h-1.03zM25,11h1.03v1.03h-1.03zM6,12h1.03v1.03h-1.03zM8,12h1.03v1.03h-1.03zM12,12h1.03v1.03h-1.03zM14,12h1.03v1.03h-1.03zM16,12h1.03v1.03h-1.03zM19,12h1.03v1.03h-1.03zM22,12h1.03v1.03h-1.03zM26,12h1.03v1.03h-1.03zM3,13h1.03v1.03h-1.03zM4,13h1.03v1.03h-1.03zM5,13h1.03v1.03h-1.03zM9,13h1.03v1.03h-1.03zM11,13h1.03v1.03h-1.03zM14,13h1.03v1.03h-1.03zM16,13h1.03v1.03h-1.03zM17,13h1.03v1.03h-1.03zM18,13h1.03v1.03h-1.03zM20,13h1.03v1.03h-1.03zM21,13h1.03v1.03h-1.03zM22,13h1.03v1.03h-1.03zM24,13h1.03v1.03h-1.03zM26,13h1.03v1.03h-1.03zM27,13h1.03v1.03h-1.03zM5,14h1.03v1.03h-1.03zM6,14h1.03v1.03h-1.03zM7,14h1.03v1.03h-1.03zM8,14h1.03v1.03h-1.03zM10,14h1.03v1.03h-1.03zM11,14h1.03v1.03h-1.03zM12,14h1.03v1.03h-1.03zM15,14h1.03v1.03h-1.03zM16,14h1.03v1.03h-1.03zM18,14h1.03v1.03h-1.03zM19,14h1.03v1.03h-1.03zM20,14h1.03v1.03h-1.03zM21,14h1.03v1.03h-1.03zM22,14h1.03v1.03h-1.03zM23,14h1.03v1.03h-1.03zM27,14h1.03v1.03h-1.03zM6,15h1.03v1.03h-1.03zM7,15h1.03v1.03h-1.03zM9,15h1.03v1.03h-1.03zM10,15h1.03v1.03h-1.03zM12,15h1.03v1.03h-1.03zM14,15h1.03v1.03h-1.03zM15,15h1.03v1.03h-1.03zM17,15h1.03v1.03h-1.03zM18,15h1.03v1.03h-1.03zM20,15h1.03v1.03h-1.03zM21,15h1.03v1.03h-1.03zM23,15h1.03v1.03h-1.03zM25,15h1.03v1.03h-1.03zM26,15h1.03v1.03h-1.03zM27,15h1.03v1.03h-1.03zM3,16h1.03v1.03h-1.03zM4,16h1.03v1.03h-1.03zM8,16h1.03v1.03h-1.03zM12,16h1.03v1.03h-1.03zM13,16h1.03v1.03h-1.03zM19,16h1.03v1.03h-1.03zM20,16h1.03v1.03h-1.03zM22,16h1.03v1.03h-1.03zM24,16h1.03v1.03h-1.03zM26,16h1.03v1.03h-1.03zM3,17h1.03v1.03h-1.03zM5,17h1.03v1.03h-1.03zM6,17h1.03v1.03h-1.03zM7,17h1.03v1.03h-1.03zM8,17h1.03v1.03h-1.03zM9,17h1.03v1.03h-1.03zM10,17h1.03v1.03h-1.03zM11,17h1.03v1.03h-1.03zM13,17h1.03v1.03h-1.03zM14,17h1.03v1.03h-1.03zM15,17h1.03v1.03h-1.03zM18,17h1.03v1.03h-1.03zM19,17h1.03v1.03h-1.03zM21,17h1.03v1.03h-1.03zM22,17h1.03v1.03h-1.03zM23,17h1.03v1.03h-1.03zM24,17h1.03v1.03h-1.03zM26,17h1.03v1.03h-1.03zM27,17h1.03v1.03h-1.03zM3,18h1.03v1.03h-1.03zM6,18h1.03v1.03h-1.03zM7,18h1.03v1.03h-1.03zM11,18h1.03v1.03h-1.03zM12,18h1.03v1.03h-1.03zM14,18h1.03v1.03h-1.03zM17,18h1.03v1.03h-1.03zM18,18h1.03v1.03h-1.03zM22,18h1.03v1.03h-1.03zM23,18h1.03v1.03h-1.03zM27,18h1.03v1.03h-1.03zM3,19h1.03v1.03h-1.03zM4,19h1.03v1.03h-1.03zM5,19h1.03v1.03h-1.03zM7,19h1.03v1.03h-1.03zM8,19h1.03v1.03h-1.03zM9,19h1.03v1.03h-1.03zM10,19h1.03v1.03h-1.03zM12,19h1.03v1.03h-1.03zM14,19h1.03v1.03h-1.03zM18,19h1.03v1.03h-1.03zM19,19h1.03v1.03h-1.03zM20,19h1.03v1.03h-1.03zM21,19h1.03v1.03h-1.03zM22,19h1.03v1.03h-1.03zM23,19h1.03v1.03h-1.03zM25,19h1.03v1.03h-1.03zM11,20h1.03v1.03h-1.03zM13,20h1.03v1.03h-1.03zM15,20h1.03v1.03h-1.03zM16,20h1.03v1.03h-1.03zM17,20h1.03v1.03h-1.03zM18,20h1.03v1.03h-1.03zM19,20h1.03v1.03h-1.03zM23,20h1.03v1.03h-1.03zM24,20h1.03v1.03h-1.03zM12,21h1.03v1.03h-1.03zM16,21h1.03v1.03h-1.03zM17,21h1.03v1.03h-1.03zM19,21h1.03v1.03h-1.03zM21,21h1.03v1.03h-1.03zM23,21h1.03v1.03h-1.03zM25,21h1.03v1.03h-1.03zM26,21h1.03v1.03h-1.03zM27,21h1.03v1.03h-1.03zM11,22h1.03v1.03h-1.03zM13,22h1.03v1.03h-1.03zM15,22h1.03v1.03h-1.03zM16,22h1.03v1.03h-1.03zM19,22h1.03v1.03h-1.03zM23,22h1.03v1.03h-1.03zM24,22h1.03v1.03h-1.03zM26,22h1.03v1.03h-1.03zM11,23h1.03v1.03h-1.03zM12,23h1.03v1.03h-1.03zM15,23h1.03v1.03h-1.03zM17,23h1.03v1.03h-1.03zM18,23h1.03v1.03h-1.03zM19,23h1.03v1.03h-1.03zM20,23h1.03v1.03h-1.03zM21,23h1.03v1.03h-1.03zM22,23h1.03v1.03h-1.03zM23,23h1.03v1.03h-1.03zM25,23h1.03v1.03h-1.03zM27,23h1.03v1.03h-1.03zM11,24h1.03v1.03h-1.03zM12,24h1.03v1.03h-1.03zM19,24h1.03v1.03h-1.03zM20,24h1.03v1.03h-1.03zM21,24h1.03v1.03h-1.03zM23,24h1.03v1.03h-1.03zM24,24h1.03v1.03h-1.03zM25,24h1.03v1.03h-1.03zM26,24h1.03v1.03h-1.03zM27,24h1.03v1.03h-1.03zM11,25h1.03v1.03h-1.03zM14,25h1.03v1.03h-1.03zM15,25h1.03v1.03h-1.03zM18,25h1.03v1.03h-1.03zM19,25h1.03v1.03h-1.03zM24,25h1.03v1.03h-1.03zM25,25h1.03v1.03h-1.03zM27,25h1.03v1.03h-1.03zM12,26h1.03v1.03h-1.03zM13,26h1.03v1.03h-1.03zM14,26h1.03v1.03h-1.03zM17,26h1.03v1.03h-1.03zM18,26h1.03v1.03h-1.03zM19,26h1.03v1.03h-1.03zM21,26h1.03v1.03h-1.03zM22,26h1.03v1.03h-1.03zM23,26h1.03v1.03h-1.03zM24,26h1.03v1.03h-1.03zM27,26h1.03v1.03h-1.03zM11,27h1.03v1.03h-1.03zM13,27h1.03v1.03h-1.03zM14,27h1.03v1.03h-1.03zM20,27h1.03v1.03h-1.03zM21,27h1.03v1.03h-1.03zM22,27h1.03v1.03h-1.03zM23,27h1.03v1.03h-1.03zM24,27h1.03v1.03h-1.03zM25,27h1.03v1.03h-1.03zM26,27h1.03v1.03h-1.03zM27,27h1.03v1.03h-1.03z" fill="#03061a"/><rect x="3.5" y="3.5" width="6" height="6" rx="0.55" fill="none" stroke="#03061a" stroke-width="1.02"/><rect x="5" y="5" width="3" height="3" rx="0.4" fill="#1d39a8"/><rect x="21.5" y="3.5" width="6" height="6" rx="0.55" fill="none" stroke="#03061a" stroke-width="1.02"/><rect x="23" y="5" width="3" height="3" rx="0.4" fill="#1d39a8"/><rect x="3.5" y="21.5" width="6" height="6" rx="0.55" fill="none" stroke="#03061a" stroke-width="1.02"/><rect x="5" y="23" width="3" height="3" rx="0.4" fill="#1d39a8"/></svg>`;
   const QR_GH_SVG = `<svg viewBox="0 0 39 39" role="img" aria-label="QR-код https://github.com/plaguedoc000/merakadr-coursework"><rect width="39" height="39" rx="1.6" fill="#f4f7ff"/><path d="M11,3h1.03v1.03h-1.03zM12,3h1.03v1.03h-1.03zM14,3h1.03v1.03h-1.03zM15,3h1.03v1.03h-1.03zM17,3h1.03v1.03h-1.03zM21,3h1.03v1.03h-1.03zM22,3h1.03v1.03h-1.03zM23,3h1.03v1.03h-1.03zM24,3h1.03v1.03h-1.03zM26,3h1.03v1.03h-1.03zM11,4h1.03v1.03h-1.03zM12,4h1.03v1.03h-1.03zM13,4h1.03v1.03h-1.03zM14,4h1.03v1.03h-1.03zM17,4h1.03v1.03h-1.03zM20,4h1.03v1.03h-1.03zM23,4h1.03v1.03h-1.03zM24,4h1.03v1.03h-1.03zM26,4h1.03v1.03h-1.03zM27,4h1.03v1.03h-1.03zM12,5h1.03v1.03h-1.03zM13,5h1.03v1.03h-1.03zM16,5h1.03v1.03h-1.03zM17,5h1.03v1.03h-1.03zM19,5h1.03v1.03h-1.03zM21,5h1.03v1.03h-1.03zM22,5h1.03v1.03h-1.03zM23,5h1.03v1.03h-1.03zM25,5h1.03v1.03h-1.03zM27,5h1.03v1.03h-1.03zM11,6h1.03v1.03h-1.03zM13,6h1.03v1.03h-1.03zM15,6h1.03v1.03h-1.03zM18,6h1.03v1.03h-1.03zM21,6h1.03v1.03h-1.03zM22,6h1.03v1.03h-1.03zM25,6h1.03v1.03h-1.03zM12,7h1.03v1.03h-1.03zM13,7h1.03v1.03h-1.03zM14,7h1.03v1.03h-1.03zM19,7h1.03v1.03h-1.03zM20,7h1.03v1.03h-1.03zM21,7h1.03v1.03h-1.03zM25,7h1.03v1.03h-1.03zM27,7h1.03v1.03h-1.03zM12,8h1.03v1.03h-1.03zM15,8h1.03v1.03h-1.03zM16,8h1.03v1.03h-1.03zM18,8h1.03v1.03h-1.03zM19,8h1.03v1.03h-1.03zM24,8h1.03v1.03h-1.03zM25,8h1.03v1.03h-1.03zM27,8h1.03v1.03h-1.03zM11,9h1.03v1.03h-1.03zM13,9h1.03v1.03h-1.03zM15,9h1.03v1.03h-1.03zM17,9h1.03v1.03h-1.03zM19,9h1.03v1.03h-1.03zM21,9h1.03v1.03h-1.03zM23,9h1.03v1.03h-1.03zM25,9h1.03v1.03h-1.03zM27,9h1.03v1.03h-1.03zM11,10h1.03v1.03h-1.03zM13,10h1.03v1.03h-1.03zM17,10h1.03v1.03h-1.03zM18,10h1.03v1.03h-1.03zM19,10h1.03v1.03h-1.03zM20,10h1.03v1.03h-1.03zM21,10h1.03v1.03h-1.03zM22,10h1.03v1.03h-1.03zM26,10h1.03v1.03h-1.03zM27,10h1.03v1.03h-1.03zM3,11h1.03v1.03h-1.03zM5,11h1.03v1.03h-1.03zM6,11h1.03v1.03h-1.03zM8,11h1.03v1.03h-1.03zM9,11h1.03v1.03h-1.03zM10,11h1.03v1.03h-1.03zM12,11h1.03v1.03h-1.03zM18,11h1.03v1.03h-1.03zM20,11h1.03v1.03h-1.03zM21,11h1.03v1.03h-1.03zM24,11h1.03v1.03h-1.03zM25,11h1.03v1.03h-1.03zM27,11h1.03v1.03h-1.03zM29,11h1.03v1.03h-1.03zM32,11h1.03v1.03h-1.03zM34,11h1.03v1.03h-1.03zM35,11h1.03v1.03h-1.03zM3,12h1.03v1.03h-1.03zM6,12h1.03v1.03h-1.03zM8,12h1.03v1.03h-1.03zM10,12h1.03v1.03h-1.03zM11,12h1.03v1.03h-1.03zM13,12h1.03v1.03h-1.03zM14,12h1.03v1.03h-1.03zM16,12h1.03v1.03h-1.03zM17,12h1.03v1.03h-1.03zM20,12h1.03v1.03h-1.03zM21,12h1.03v1.03h-1.03zM22,12h1.03v1.03h-1.03zM23,12h1.03v1.03h-1.03zM24,12h1.03v1.03h-1.03zM26,12h1.03v1.03h-1.03zM29,12h1.03v1.03h-1.03zM30,12h1.03v1.03h-1.03zM32,12h1.03v1.03h-1.03zM33,12h1.03v1.03h-1.03zM35,12h1.03v1.03h-1.03zM3,13h1.03v1.03h-1.03zM5,13h1.03v1.03h-1.03zM6,13h1.03v1.03h-1.03zM7,13h1.03v1.03h-1.03zM9,13h1.03v1.03h-1.03zM12,13h1.03v1.03h-1.03zM13,13h1.03v1.03h-1.03zM15,13h1.03v1.03h-1.03zM16,13h1.03v1.03h-1.03zM19,13h1.03v1.03h-1.03zM21,13h1.03v1.03h-1.03zM23,13h1.03v1.03h-1.03zM24,13h1.03v1.03h-1.03zM26,13h1.03v1.03h-1.03zM28,13h1.03v1.03h-1.03zM29,13h1.03v1.03h-1.03zM30,13h1.03v1.03h-1.03zM31,13h1.03v1.03h-1.03zM32,13h1.03v1.03h-1.03zM34,13h1.03v1.03h-1.03zM35,13h1.03v1.03h-1.03zM8,14h1.03v1.03h-1.03zM11,14h1.03v1.03h-1.03zM12,14h1.03v1.03h-1.03zM13,14h1.03v1.03h-1.03zM14,14h1.03v1.03h-1.03zM18,14h1.03v1.03h-1.03zM19,14h1.03v1.03h-1.03zM20,14h1.03v1.03h-1.03zM22,14h1.03v1.03h-1.03zM28,14h1.03v1.03h-1.03zM30,14h1.03v1.03h-1.03zM32,14h1.03v1.03h-1.03zM3,15h1.03v1.03h-1.03zM4,15h1.03v1.03h-1.03zM8,15h1.03v1.03h-1.03zM9,15h1.03v1.03h-1.03zM12,15h1.03v1.03h-1.03zM13,15h1.03v1.03h-1.03zM14,15h1.03v1.03h-1.03zM17,15h1.03v1.03h-1.03zM18,15h1.03v1.03h-1.03zM19,15h1.03v1.03h-1.03zM25,15h1.03v1.03h-1.03zM26,15h1.03v1.03h-1.03zM28,15h1.03v1.03h-1.03zM30,15h1.03v1.03h-1.03zM31,15h1.03v1.03h-1.03zM32,15h1.03v1.03h-1.03zM34,15h1.03v1.03h-1.03zM35,15h1.03v1.03h-1.03zM5,16h1.03v1.03h-1.03zM6,16h1.03v1.03h-1.03zM7,16h1.03v1.03h-1.03zM10,16h1.03v1.03h-1.03zM11,16h1.03v1.03h-1.03zM17,16h1.03v1.03h-1.03zM20,16h1.03v1.03h-1.03zM23,16h1.03v1.03h-1.03zM24,16h1.03v1.03h-1.03zM27,16h1.03v1.03h-1.03zM28,16h1.03v1.03h-1.03zM30,16h1.03v1.03h-1.03zM34,16h1.03v1.03h-1.03zM7,17h1.03v1.03h-1.03zM8,17h1.03v1.03h-1.03zM9,17h1.03v1.03h-1.03zM10,17h1.03v1.03h-1.03zM11,17h1.03v1.03h-1.03zM13,17h1.03v1.03h-1.03zM14,17h1.03v1.03h-1.03zM17,17h1.03v1.03h-1.03zM20,17h1.03v1.03h-1.03zM21,17h1.03v1.03h-1.03zM22,17h1.03v1.03h-1.03zM23,17h1.03v1.03h-1.03zM24,17h1.03v1.03h-1.03zM27,17h1.03v1.03h-1.03zM29,17h1.03v1.03h-1.03zM30,17h1.03v1.03h-1.03zM31,17h1.03v1.03h-1.03zM32,17h1.03v1.03h-1.03zM3,18h1.03v1.03h-1.03zM4,18h1.03v1.03h-1.03zM6,18h1.03v1.03h-1.03zM10,18h1.03v1.03h-1.03zM11,18h1.03v1.03h-1.03zM16,18h1.03v1.03h-1.03zM18,18h1.03v1.03h-1.03zM22,18h1.03v1.03h-1.03zM24,18h1.03v1.03h-1.03zM26,18h1.03v1.03h-1.03zM28,18h1.03v1.03h-1.03zM29,18h1.03v1.03h-1.03zM30,18h1.03v1.03h-1.03zM32,18h1.03v1.03h-1.03zM33,18h1.03v1.03h-1.03zM3,19h1.03v1.03h-1.03zM5,19h1.03v1.03h-1.03zM7,19h1.03v1.03h-1.03zM9,19h1.03v1.03h-1.03zM10,19h1.03v1.03h-1.03zM11,19h1.03v1.03h-1.03zM12,19h1.03v1.03h-1.03zM14,19h1.03v1.03h-1.03zM16,19h1.03v1.03h-1.03zM17,19h1.03v1.03h-1.03zM21,19h1.03v1.03h-1.03zM22,19h1.03v1.03h-1.03zM24,19h1.03v1.03h-1.03zM25,19h1.03v1.03h-1.03zM28,19h1.03v1.03h-1.03zM29,19h1.03v1.03h-1.03zM31,19h1.03v1.03h-1.03zM33,19h1.03v1.03h-1.03zM3,20h1.03v1.03h-1.03zM4,20h1.03v1.03h-1.03zM6,20h1.03v1.03h-1.03zM8,20h1.03v1.03h-1.03zM14,20h1.03v1.03h-1.03zM16,20h1.03v1.03h-1.03zM17,20h1.03v1.03h-1.03zM18,20h1.03v1.03h-1.03zM21,20h1.03v1.03h-1.03zM23,20h1.03v1.03h-1.03zM25,20h1.03v1.03h-1.03zM26,20h1.03v1.03h-1.03zM27,20h1.03v1.03h-1.03zM28,20h1.03v1.03h-1.03zM29,20h1.03v1.03h-1.03zM31,20h1.03v1.03h-1.03zM32,20h1.03v1.03h-1.03zM34,20h1.03v1.03h-1.03zM35,20h1.03v1.03h-1.03zM4,21h1.03v1.03h-1.03zM5,21h1.03v1.03h-1.03zM6,21h1.03v1.03h-1.03zM7,21h1.03v1.03h-1.03zM8,21h1.03v1.03h-1.03zM9,21h1.03v1.03h-1.03zM10,21h1.03v1.03h-1.03zM11,21h1.03v1.03h-1.03zM13,21h1.03v1.03h-1.03zM14,21h1.03v1.03h-1.03zM15,21h1.03v1.03h-1.03zM16,21h1.03v1.03h-1.03zM18,21h1.03v1.03h-1.03zM19,21h1.03v1.03h-1.03zM21,21h1.03v1.03h-1.03zM23,21h1.03v1.03h-1.03zM24,21h1.03v1.03h-1.03zM25,21h1.03v1.03h-1.03zM27,21h1.03v1.03h-1.03zM30,21h1.03v1.03h-1.03zM31,21h1.03v1.03h-1.03zM33,21h1.03v1.03h-1.03zM34,21h1.03v1.03h-1.03zM3,22h1.03v1.03h-1.03zM4,22h1.03v1.03h-1.03zM6,22h1.03v1.03h-1.03zM8,22h1.03v1.03h-1.03zM10,22h1.03v1.03h-1.03zM11,22h1.03v1.03h-1.03zM13,22h1.03v1.03h-1.03zM14,22h1.03v1.03h-1.03zM15,22h1.03v1.03h-1.03zM18,22h1.03v1.03h-1.03zM19,22h1.03v1.03h-1.03zM20,22h1.03v1.03h-1.03zM21,22h1.03v1.03h-1.03zM22,22h1.03v1.03h-1.03zM25,22h1.03v1.03h-1.03zM26,22h1.03v1.03h-1.03zM27,22h1.03v1.03h-1.03zM31,22h1.03v1.03h-1.03zM34,22h1.03v1.03h-1.03zM3,23h1.03v1.03h-1.03zM6,23h1.03v1.03h-1.03zM7,23h1.03v1.03h-1.03zM9,23h1.03v1.03h-1.03zM10,23h1.03v1.03h-1.03zM11,23h1.03v1.03h-1.03zM12,23h1.03v1.03h-1.03zM17,23h1.03v1.03h-1.03zM18,23h1.03v1.03h-1.03zM19,23h1.03v1.03h-1.03zM24,23h1.03v1.03h-1.03zM28,23h1.03v1.03h-1.03zM32,23h1.03v1.03h-1.03zM33,23h1.03v1.03h-1.03zM35,23h1.03v1.03h-1.03zM3,24h1.03v1.03h-1.03zM4,24h1.03v1.03h-1.03zM7,24h1.03v1.03h-1.03zM8,24h1.03v1.03h-1.03zM10,24h1.03v1.03h-1.03zM11,24h1.03v1.03h-1.03zM12,24h1.03v1.03h-1.03zM14,24h1.03v1.03h-1.03zM15,24h1.03v1.03h-1.03zM17,24h1.03v1.03h-1.03zM18,24h1.03v1.03h-1.03zM19,24h1.03v1.03h-1.03zM22,24h1.03v1.03h-1.03zM23,24h1.03v1.03h-1.03zM24,24h1.03v1.03h-1.03zM25,24h1.03v1.03h-1.03zM26,24h1.03v1.03h-1.03zM29,24h1.03v1.03h-1.03zM33,24h1.03v1.03h-1.03zM35,24h1.03v1.03h-1.03zM6,25h1.03v1.03h-1.03zM7,25h1.03v1.03h-1.03zM9,25h1.03v1.03h-1.03zM10,25h1.03v1.03h-1.03zM12,25h1.03v1.03h-1.03zM13,25h1.03v1.03h-1.03zM14,25h1.03v1.03h-1.03zM15,25h1.03v1.03h-1.03zM18,25h1.03v1.03h-1.03zM20,25h1.03v1.03h-1.03zM21,25h1.03v1.03h-1.03zM23,25h1.03v1.03h-1.03zM24,25h1.03v1.03h-1.03zM26,25h1.03v1.03h-1.03zM27,25h1.03v1.03h-1.03zM28,25h1.03v1.03h-1.03zM29,25h1.03v1.03h-1.03zM30,25h1.03v1.03h-1.03zM31,25h1.03v1.03h-1.03zM32,25h1.03v1.03h-1.03zM33,25h1.03v1.03h-1.03zM34,25h1.03v1.03h-1.03zM35,25h1.03v1.03h-1.03zM4,26h1.03v1.03h-1.03zM6,26h1.03v1.03h-1.03zM8,26h1.03v1.03h-1.03zM10,26h1.03v1.03h-1.03zM11,26h1.03v1.03h-1.03zM12,26h1.03v1.03h-1.03zM15,26h1.03v1.03h-1.03zM16,26h1.03v1.03h-1.03zM17,26h1.03v1.03h-1.03zM18,26h1.03v1.03h-1.03zM21,26h1.03v1.03h-1.03zM26,26h1.03v1.03h-1.03zM29,26h1.03v1.03h-1.03zM32,26h1.03v1.03h-1.03zM35,26h1.03v1.03h-1.03zM3,27h1.03v1.03h-1.03zM4,27h1.03v1.03h-1.03zM5,27h1.03v1.03h-1.03zM6,27h1.03v1.03h-1.03zM9,27h1.03v1.03h-1.03zM10,27h1.03v1.03h-1.03zM11,27h1.03v1.03h-1.03zM13,27h1.03v1.03h-1.03zM17,27h1.03v1.03h-1.03zM20,27h1.03v1.03h-1.03zM25,27h1.03v1.03h-1.03zM27,27h1.03v1.03h-1.03zM28,27h1.03v1.03h-1.03zM29,27h1.03v1.03h-1.03zM30,27h1.03v1.03h-1.03zM31,27h1.03v1.03h-1.03zM11,28h1.03v1.03h-1.03zM12,28h1.03v1.03h-1.03zM14,28h1.03v1.03h-1.03zM16,28h1.03v1.03h-1.03zM17,28h1.03v1.03h-1.03zM18,28h1.03v1.03h-1.03zM19,28h1.03v1.03h-1.03zM22,28h1.03v1.03h-1.03zM23,28h1.03v1.03h-1.03zM27,28h1.03v1.03h-1.03zM31,28h1.03v1.03h-1.03zM32,28h1.03v1.03h-1.03zM11,29h1.03v1.03h-1.03zM12,29h1.03v1.03h-1.03zM13,29h1.03v1.03h-1.03zM14,29h1.03v1.03h-1.03zM15,29h1.03v1.03h-1.03zM19,29h1.03v1.03h-1.03zM20,29h1.03v1.03h-1.03zM21,29h1.03v1.03h-1.03zM22,29h1.03v1.03h-1.03zM23,29h1.03v1.03h-1.03zM24,29h1.03v1.03h-1.03zM26,29h1.03v1.03h-1.03zM27,29h1.03v1.03h-1.03zM29,29h1.03v1.03h-1.03zM31,29h1.03v1.03h-1.03zM34,29h1.03v1.03h-1.03zM11,30h1.03v1.03h-1.03zM12,30h1.03v1.03h-1.03zM17,30h1.03v1.03h-1.03zM18,30h1.03v1.03h-1.03zM19,30h1.03v1.03h-1.03zM20,30h1.03v1.03h-1.03zM21,30h1.03v1.03h-1.03zM23,30h1.03v1.03h-1.03zM24,30h1.03v1.03h-1.03zM25,30h1.03v1.03h-1.03zM26,30h1.03v1.03h-1.03zM27,30h1.03v1.03h-1.03zM31,30h1.03v1.03h-1.03zM32,30h1.03v1.03h-1.03zM33,30h1.03v1.03h-1.03zM13,31h1.03v1.03h-1.03zM17,31h1.03v1.03h-1.03zM19,31h1.03v1.03h-1.03zM20,31h1.03v1.03h-1.03zM21,31h1.03v1.03h-1.03zM22,31h1.03v1.03h-1.03zM24,31h1.03v1.03h-1.03zM25,31h1.03v1.03h-1.03zM26,31h1.03v1.03h-1.03zM27,31h1.03v1.03h-1.03zM28,31h1.03v1.03h-1.03zM29,31h1.03v1.03h-1.03zM30,31h1.03v1.03h-1.03zM31,31h1.03v1.03h-1.03zM33,31h1.03v1.03h-1.03zM35,31h1.03v1.03h-1.03zM11,32h1.03v1.03h-1.03zM15,32h1.03v1.03h-1.03zM19,32h1.03v1.03h-1.03zM23,32h1.03v1.03h-1.03zM24,32h1.03v1.03h-1.03zM25,32h1.03v1.03h-1.03zM26,32h1.03v1.03h-1.03zM30,32h1.03v1.03h-1.03zM35,32h1.03v1.03h-1.03zM11,33h1.03v1.03h-1.03zM13,33h1.03v1.03h-1.03zM14,33h1.03v1.03h-1.03zM16,33h1.03v1.03h-1.03zM18,33h1.03v1.03h-1.03zM19,33h1.03v1.03h-1.03zM23,33h1.03v1.03h-1.03zM25,33h1.03v1.03h-1.03zM29,33h1.03v1.03h-1.03zM30,33h1.03v1.03h-1.03zM32,33h1.03v1.03h-1.03zM33,33h1.03v1.03h-1.03zM12,34h1.03v1.03h-1.03zM14,34h1.03v1.03h-1.03zM15,34h1.03v1.03h-1.03zM20,34h1.03v1.03h-1.03zM21,34h1.03v1.03h-1.03zM22,34h1.03v1.03h-1.03zM25,34h1.03v1.03h-1.03zM26,34h1.03v1.03h-1.03zM27,34h1.03v1.03h-1.03zM28,34h1.03v1.03h-1.03zM30,34h1.03v1.03h-1.03zM31,34h1.03v1.03h-1.03zM35,34h1.03v1.03h-1.03zM11,35h1.03v1.03h-1.03zM14,35h1.03v1.03h-1.03zM17,35h1.03v1.03h-1.03zM19,35h1.03v1.03h-1.03zM20,35h1.03v1.03h-1.03zM21,35h1.03v1.03h-1.03zM24,35h1.03v1.03h-1.03zM26,35h1.03v1.03h-1.03zM31,35h1.03v1.03h-1.03zM33,35h1.03v1.03h-1.03z" fill="#03061a"/><rect x="3.5" y="3.5" width="6" height="6" rx="0.55" fill="none" stroke="#03061a" stroke-width="1.02"/><rect x="5" y="5" width="3" height="3" rx="0.4" fill="#a80030"/><rect x="29.5" y="3.5" width="6" height="6" rx="0.55" fill="none" stroke="#03061a" stroke-width="1.02"/><rect x="31" y="5" width="3" height="3" rx="0.4" fill="#a80030"/><rect x="3.5" y="29.5" width="6" height="6" rx="0.55" fill="none" stroke="#03061a" stroke-width="1.02"/><rect x="5" y="31" width="3" height="3" rx="0.4" fill="#a80030"/></svg>`;
   const LOGO_SVG = `<svg class="close-mark" viewBox="-12 -12 504 484" aria-hidden="true"><g fill="none" stroke="#fa0141" stroke-width="44" stroke-linejoin="round"><path d="M24,150 V66 Q24,24 66,24 H160"/><path d="M320,24 H414 Q456,24 456,66 V150"/><path d="M456,310 V394 Q456,436 414,436 H320"/><path d="M160,436 H66 Q24,436 24,394 V310"/></g><polygon points="116,182 363,111 382,348 122,334" fill="#d4023a"/><g fill="#fa0141" stroke="#fff" stroke-width="12"><circle cx="116" cy="182" r="22"/><circle cx="363" cy="111" r="22"/><circle cx="382" cy="348" r="22"/><circle cx="122" cy="334" r="22"/></g></svg>`;
@@ -1978,6 +2112,7 @@ body.editing .slide.on .in { opacity: 1; transform: none; }
 
   // ——— навигация
   const dots = document.getElementById('dots'), progress = document.getElementById('progress'), count = document.getElementById('count');
+  const logoEl = document.querySelector('.chrome.logo');
   const dotBtns = TPL.map((_, i) => {
     const b = document.createElement('button');
     b.type = 'button';
@@ -1986,22 +2121,38 @@ body.editing .slide.on .in { opacity: 1; transform: none; }
     dots.appendChild(b);
     return b;
   });
-  let busyUntil = 0;
+  let busyUntil = 0, leavingTimer = 0, hashTimer = 0;
   function go(i) {
     i = (i + COUNT) % COUNT;
     if (i === cur && t0) return;
+    const prevIdx = t0 ? cur : -1;
     frameEl.querySelector('.slide.on video')?.pause();
     document.activeElement?.blur?.();
-    from = clone(shown); to = TARGETS[i]; t0 = performance.now(); dur = DUR; cur = i; busyUntil = t0 + 780;
-    document.body.dataset.slide = i + 1;
+    copyState(from, shown); to = TARGETS[i]; t0 = performance.now(); dur = DUR; cur = i; busyUntil = t0 + 580;
+    lastDraw = 0;
+    wake();
+    logoEl.classList.toggle('is-hidden', i === COUNT - 1);
     const slides = slidesNow();
-    slides.forEach((s, j) => { s.classList.toggle('on', j === i); s.setAttribute('aria-hidden', j === i ? 'false' : 'true'); if (j === i) s.scrollTop = 0; });
+    if (leavingTimer) { clearTimeout(leavingTimer); leavingTimer = 0; }
+    for (let j = 0; j < slides.length; j++) {
+      const s = slides[j];
+      const isOn = j === i;
+      const isLeaving = j === prevIdx && prevIdx !== i;
+      s.classList.toggle('on', isOn);
+      s.classList.toggle('leaving', isLeaving);
+      s.setAttribute('aria-hidden', isOn ? 'false' : 'true');
+    }
+    if (prevIdx >= 0 && prevIdx !== i) {
+      const leavingSlide = slides[prevIdx];
+      leavingTimer = setTimeout(() => { leavingSlide.classList.remove('leaving'); leavingTimer = 0; }, 340);
+    }
     showRecording(slides[i]);
     dotBtns.forEach((b, j) => b.setAttribute('aria-current', j === i ? 'true' : 'false'));
     progress.style.transform = `scaleX(${(i + 1) / COUNT})`;
     count.textContent = `${pad(i + 1)} / ${pad(COUNT)}`;
-    renderNotes();
-    try { history.replaceState(null, '', '#s' + (i + 1)); } catch (_) {}
+    if (!notes.hidden) renderNotes();
+    clearTimeout(hashTimer);
+    hashTimer = setTimeout(() => { try { history.replaceState(null, '', '#s' + (i + 1)); } catch (_) {} }, 120);
   }
   const next = () => go(cur + 1), prev = () => go(cur - 1);
   document.getElementById('next').onclick = next;
@@ -2022,9 +2173,13 @@ body.editing .slide.on .in { opacity: 1; transform: none; }
     notesTip.textContent = x.tip ?? '';
     notesTip.hidden = !x.tip;
   }
-  setInterval(() => { timer.textContent = fmt((performance.now() - tStart) / 1000); }, 500);
+  setInterval(() => { if (!notes.hidden) timer.textContent = fmt((performance.now() - tStart) / 1000); }, 500);
   timer.onclick = () => { tStart = performance.now(); timer.textContent = '00:00'; };
-  const toggleNotes = () => { notes.hidden = !notes.hidden; notesBtn.setAttribute('aria-pressed', String(!notes.hidden)); };
+  const toggleNotes = () => {
+    notes.hidden = !notes.hidden;
+    notesBtn.setAttribute('aria-pressed', String(!notes.hidden));
+    if (!notes.hidden) { renderNotes(); timer.textContent = fmt((performance.now() - tStart) / 1000); }
+  };
   notesBtn.onclick = toggleNotes;
 
   const script = document.getElementById('script'), body = document.getElementById('scriptBody');
@@ -2157,8 +2312,17 @@ body.editing .slide.on .in { opacity: 1; transform: none; }
     const dx = e.changedTouches[0].clientX - tx, dy = e.changedTouches[0].clientY - ty;
     if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.4) dx < 0 ? next() : prev();
   }, { passive: true });
-  addEventListener('pointermove', (e) => { mx = e.clientX / W * 2 - 1; my = e.clientY / H * 2 - 1; });
-  addEventListener('resize', resize);
+  addEventListener('pointermove', (e) => {
+    mx = e.clientX / winW * 2 - 1;
+    my = e.clientY / winH * 2 - 1;
+    lastMove = performance.now();
+    wake();
+  }, { passive: true });
+  let resizeRaf = 0;
+  addEventListener('resize', () => {
+    if (resizeRaf) return;
+    resizeRaf = requestAnimationFrame(() => { resizeRaf = 0; resize(); });
+  }, { passive: true });
 
   // ——— старт: сразу тексты по умолчанию, затем сохранённые правки из content.json
   resize();
@@ -2168,7 +2332,7 @@ body.editing .slide.on .in { opacity: 1; transform: none; }
   cur = first; t0 = 0;
   renderAll();
   go(first);
-  requestAnimationFrame(frame);
+  wake();
   const valid = (j) => j && j.v === DEFAULT.v && Array.isArray(j.slides) && j.slides.length === COUNT && Array.isArray(j.speech) && j.speech.length === COUNT && Array.isArray(j.qa);
   fetch('content.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null).then((j) => {
     if (valid(j) && JSON.stringify(j) !== JSON.stringify(saved)) { saved = deep(j); work = deep(j); renderAll(); }
