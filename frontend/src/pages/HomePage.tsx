@@ -25,6 +25,7 @@ import {
 import { today } from '@/lib/format'
 import { formatSquareMm } from '@/lib/markerSize'
 import { pointsSig, scaleOf, squareSizeMmOf } from '@/lib/measure'
+import { normalizeCameraFile } from '@/lib/camera'
 import { activeWorkspace, createPhoto, isImageFile, photoFromServer, scaleFromServer } from '@/lib/photos'
 import { downloadBlob } from '@/lib/report'
 import type { Photo } from '@/lib/types'
@@ -53,6 +54,7 @@ export default function HomePage() {
   const [dragOver, setDragOver] = useState(false)
   const dragDepth = useRef(0)
   const fileInput = useRef<HTMLInputElement>(null)
+  const cameraInput = useRef<HTMLInputElement>(null)
   const folderInput = useRef<HTMLInputElement>(null)
   const pendingFolderSaves = useRef(0)
   const pendingRemovals = useRef(new Map<string, { path: string; serverId: string | null; toastId: string | number }>())
@@ -595,6 +597,10 @@ export default function HomePage() {
     fileInput.current?.click()
   }
 
+  function takePhoto() {
+    cameraInput.current?.click()
+  }
+
   async function pickFolder() {
     const picker = directoryPicker()
     if (!picker) {
@@ -654,6 +660,7 @@ export default function HomePage() {
       onRemove={removePhoto}
       onAdd={pickFiles}
       onAddFolder={pickFolder}
+      onCapture={mobile ? takePhoto : undefined}
       onSelectAll={pickAll}
       onApply={applyScale}
       onReset={resetScale}
@@ -703,9 +710,9 @@ export default function HomePage() {
   } else if (!active) {
     view =
       currentFolder || allFolders.length ? (
-        <FolderEmptyState path={currentFolder} onPick={pickFiles} onPickFolder={pickFolder} />
+        <FolderEmptyState path={currentFolder} onPick={pickFiles} onPickFolder={pickFolder} onCapture={mobile ? takePhoto : undefined} />
       ) : (
-        <EmptyState onPick={pickFiles} onPickFolder={pickFolder} />
+        <EmptyState onPick={pickFiles} onPickFolder={pickFolder} onCapture={mobile ? takePhoto : undefined} />
       )
   } else if (active.status === 'ready') {
     view = (
@@ -832,7 +839,21 @@ export default function HomePage() {
         hidden
         aria-label="Выбрать фото"
         onChange={(e) => {
-          void addFiles(filesFromInput(Array.from(e.target.files ?? []), currentFolder))
+          const files = Array.from(e.target.files ?? [])
+          if (files.length) void addFiles(filesFromInput(files, currentFolder))
+          e.target.value = ''
+        }}
+      />
+      <input
+        ref={cameraInput}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        hidden
+        aria-label="Сделать фото на камеру"
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? []).map((f) => normalizeCameraFile(f))
+          if (files.length) void addFiles(filesFromInput(files, currentFolder))
           e.target.value = ''
         }}
       />

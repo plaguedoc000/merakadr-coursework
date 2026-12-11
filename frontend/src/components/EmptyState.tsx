@@ -1,14 +1,14 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { Axis3d, Contrast, FolderOpen, FolderPlus, ImagePlus } from 'lucide-react'
+import { Axis3d, Camera, Contrast, FolderOpen, FolderPlus, ImagePlus } from 'lucide-react'
 import Workspace, { AreaRow, Scan, StageFrame, StageTitle, ToolRail } from '@/components/Workspace'
 import { folderName } from '@/lib/folders'
 import type { Photo } from '@/lib/types'
 import { useMobile } from '@/lib/useMobile'
 import { cn } from '@/lib/utils'
 
-type Props = { onPick: () => void; onPickFolder?: () => void }
+type Props = { onPick: () => void; onPickFolder?: () => void; onCapture?: () => void }
 
-export function FolderEmptyState({ path, onPick, onPickFolder }: Props & { path: string }) {
+export function FolderEmptyState({ path, onPick, onPickFolder, onCapture }: Props & { path: string }) {
   return (
     <Workspace rail={<ToolRail disabled />}>
       <StageTitle name={folderName(path) || 'библиотека'} />
@@ -19,20 +19,34 @@ export function FolderEmptyState({ path, onPick, onPickFolder }: Props & { path:
           <p className="max-w-sm text-sm leading-relaxed text-lab-text/75">
             Здесь пока нет снимков. Откройте подпапку в списке справа или добавьте фото в текущую папку.
           </p>
-          <div className="flex flex-wrap items-center justify-center gap-2.5">
+          <div className={onCapture ? 'grid w-full max-w-[300px] grid-cols-2 gap-2' : 'flex flex-wrap items-center justify-center gap-2.5'}>
+            {onCapture && (
+              <button
+                type="button"
+                onClick={onCapture}
+                className="col-span-2 flex min-h-11 shrink-0 touch-manipulation items-center justify-center gap-2 bg-lab-red px-5 font-mono text-xs font-semibold tracking-[.1em] text-white shadow-[0_0_24px_rgba(224,30,60,.5)] outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white"
+              >
+                <Camera className="size-4" aria-hidden="true" />
+                СДЕЛАТЬ ФОТО
+              </button>
+            )}
             <button
               type="button"
               onClick={onPick}
-              className="flex min-h-11 shrink-0 items-center gap-2 bg-lab-red px-5 font-mono text-xs font-semibold tracking-[.1em] text-white shadow-[0_0_24px_rgba(224,30,60,.5)] outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white"
+              className={
+                onCapture
+                  ? 'flex min-h-11 shrink-0 touch-manipulation items-center justify-center gap-1.5 border border-lab-sky/45 bg-lab-blue/10 px-3 font-mono text-xs font-medium tracking-[.08em] text-lab-text outline-none hover:border-lab-sky hover:bg-lab-blue/20 hover:text-white focus-visible:ring-2 focus-visible:ring-lab-blue'
+                  : 'flex min-h-11 shrink-0 items-center gap-2 bg-lab-red px-5 font-mono text-xs font-semibold tracking-[.1em] text-white shadow-[0_0_24px_rgba(224,30,60,.5)] outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white'
+              }
             >
-              <ImagePlus className="size-4" aria-hidden="true" />
-              ДОБАВИТЬ ФОТО
+              <ImagePlus className={cn('size-4', onCapture && 'text-lab-sky')} aria-hidden="true" />
+              {onCapture ? 'ГАЛЕРЕЯ' : 'ДОБАВИТЬ ФОТО'}
             </button>
             {onPickFolder && (
               <button
                 type="button"
                 onClick={onPickFolder}
-                className="flex min-h-11 shrink-0 items-center gap-2 border border-lab-sky/45 bg-lab-blue/10 px-4 font-mono text-xs font-medium tracking-[.08em] text-lab-text outline-none hover:border-lab-sky hover:bg-lab-blue/20 hover:text-white focus-visible:ring-2 focus-visible:ring-lab-blue"
+                className="flex min-h-11 shrink-0 items-center justify-center gap-1.5 border border-lab-sky/45 bg-lab-blue/10 px-3 font-mono text-xs font-medium tracking-[.08em] text-lab-text outline-none hover:border-lab-sky hover:bg-lab-blue/20 hover:text-white focus-visible:ring-2 focus-visible:ring-lab-blue"
               >
                 <FolderPlus className="size-4 text-lab-sky" aria-hidden="true" />
                 ПАПКУ
@@ -95,7 +109,7 @@ const TIPS = [
 ]
 
 // Экран приветствия: на телефоне кнопки загрузки сразу наверху (в первом экране), на компьютере — компактно без прокрутки
-export default function EmptyState({ onPick, onPickFolder }: Props) {
+export default function EmptyState({ onPick, onPickFolder, onCapture }: Props) {
   const mobile = useMobile()
   const boxRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -113,24 +127,41 @@ export default function EmptyState({ onPick, onPickFolder }: Props) {
   }, [mobile])
 
   const cta = (
-    <div className="flex flex-col items-center gap-2">
-      <div className="flex flex-wrap items-center justify-center gap-2.5">
+    <div className="flex w-full flex-col items-center gap-2">
+      <div className={onCapture ? 'grid w-full max-w-[300px] grid-cols-2 gap-2' : 'flex flex-wrap items-center justify-center gap-2.5'}>
+        {onCapture && (
+          <button
+            type="button"
+            onClick={onCapture}
+            className="col-span-2 flex h-[44px] shrink-0 touch-manipulation items-center justify-center gap-2 bg-lab-red px-[22px] font-mono text-xs font-semibold tracking-[.1em] text-white shadow-[0_0_24px_rgba(224,30,60,.5)] outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white"
+          >
+            <Camera className="size-4" aria-hidden="true" />
+            СДЕЛАТЬ ФОТО
+          </button>
+        )}
         <button
           type="button"
           onClick={onPick}
-          className="flex h-[42px] shrink-0 items-center gap-2 bg-lab-red px-[22px] font-mono text-xs font-semibold tracking-[.1em] text-white shadow-[0_0_24px_rgba(224,30,60,.5)] outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white"
+          className={
+            onCapture
+              ? 'flex h-[42px] shrink-0 touch-manipulation items-center justify-center gap-1.5 border border-lab-sky/45 bg-lab-blue/10 px-3 font-mono text-xs font-medium tracking-[.08em] text-lab-text outline-none transition-colors hover:border-lab-sky hover:bg-lab-blue/20 hover:text-white focus-visible:ring-2 focus-visible:ring-lab-blue'
+              : 'flex h-[42px] shrink-0 items-center gap-2 bg-lab-red px-[22px] font-mono text-xs font-semibold tracking-[.1em] text-white shadow-[0_0_24px_rgba(224,30,60,.5)] outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white'
+          }
         >
-          <ImagePlus className="size-4" aria-hidden="true" />
-          ВЫБРАТЬ ФАЙЛЫ
+          <ImagePlus className={cn('size-4', onCapture && 'text-lab-sky')} aria-hidden="true" />
+          {onCapture ? 'ГАЛЕРЕЯ' : 'ВЫБРАТЬ ФАЙЛЫ'}
         </button>
         {onPickFolder && (
           <button
             type="button"
             onClick={onPickFolder}
-            className="flex h-[42px] shrink-0 items-center gap-2 border border-lab-sky/45 bg-lab-blue/10 px-4 font-mono text-xs font-medium tracking-[.08em] text-lab-text outline-none transition-colors hover:border-lab-sky hover:bg-lab-blue/20 hover:text-white focus-visible:ring-2 focus-visible:ring-lab-blue"
+            className={cn(
+              'flex h-[42px] shrink-0 items-center justify-center gap-1.5 border border-lab-sky/45 bg-lab-blue/10 font-mono text-xs font-medium tracking-[.08em] text-lab-text outline-none transition-colors hover:border-lab-sky hover:bg-lab-blue/20 hover:text-white focus-visible:ring-2 focus-visible:ring-lab-blue',
+              onCapture ? 'px-3' : 'gap-2 px-4',
+            )}
           >
             <FolderPlus className="size-4 text-lab-sky" aria-hidden="true" />
-            ВЫБРАТЬ ПАПКУ
+            {onCapture ? 'ПАПКУ' : 'ВЫБРАТЬ ПАПКУ'}
           </button>
         )}
       </div>

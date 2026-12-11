@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, Check, FolderPlus, LayoutGrid, LayoutList, Loader2, Plus, X } from 'lucide-react'
+import { AlertTriangle, Camera, Check, FolderPlus, LayoutGrid, LayoutList, Loader2, Plus, X } from 'lucide-react'
 import FolderBrowser, { type FolderBrowserProps } from '@/components/FolderBrowser'
 import { fmt } from '@/lib/format'
 import { scaleOf, totalsOf } from '@/lib/measure'
@@ -19,6 +19,7 @@ type Props = FolderBrowserProps & {
   onRemove: (id: string) => void
   onAdd: () => void
   onAddFolder: () => void
+  onCapture?: () => void
   onSelectAll: () => void
   onApply: () => void
   onReset: () => void
@@ -356,7 +357,7 @@ export default function PhotoList({
   )
 }
 
-// Телефон: лента миниатюр под фото, листается пальцем. Кнопки «+» и «Папка» выровнены до 56×56 px.
+// Телефон: лента миниатюр под фото, листается пальцем. Первая кнопка — камера для мгновенной съёмки.
 export function PhotoStrip({
   photos,
   comparableIds,
@@ -370,6 +371,7 @@ export function PhotoStrip({
   onRemove,
   onAdd,
   onAddFolder,
+  onCapture,
   onSelectAll,
   onApply,
   onReset,
@@ -390,23 +392,42 @@ export function PhotoStrip({
     <>
       <FolderBrowser key={folderProps.currentFolder} {...folderProps} compact />
       <ImportStatus photos={folderProps.allPhotos} readingFolder={readingFolder} total={importTotal} />
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1.5">
+        {onCapture && (
+          <button
+            type="button"
+            onClick={onCapture}
+            title="Сделать фото на камеру"
+            aria-label="Сделать фото на камеру"
+            className="flex size-14 shrink-0 touch-manipulation items-center justify-center border border-lab-red/75 bg-lab-red/18 text-white shadow-[0_0_16px_rgba(224,30,60,.3)] outline-none hover:bg-lab-red/28 focus-visible:ring-2 focus-visible:ring-white [-webkit-tap-highlight-color:transparent]"
+          >
+            <Camera className="size-6" aria-hidden="true" />
+          </button>
+        )}
         <button
           type="button"
           onClick={onAdd}
-          aria-label="Добавить фото"
-          className="flex size-14 shrink-0 touch-manipulation items-center justify-center border border-dashed border-lab-sky/50 text-lab-text/80 [-webkit-tap-highlight-color:transparent]"
+          title="Добавить фото из галереи"
+          aria-label="Добавить фото из галереи"
+          className={cn(
+            'flex h-14 shrink-0 touch-manipulation items-center justify-center border border-dashed border-lab-sky/50 text-lab-text/80 outline-none hover:bg-lab-blue/15 focus-visible:ring-2 focus-visible:ring-lab-blue [-webkit-tap-highlight-color:transparent]',
+            onCapture ? 'w-11' : 'size-14',
+          )}
         >
-          <Plus className="size-6" />
+          <Plus className="size-5.5" aria-hidden="true" />
         </button>
         <button
           type="button"
           onClick={onAddFolder}
           disabled={readingFolder}
+          title="Импортировать папку с фото"
           aria-label="Импортировать папку с фото"
-          className="flex size-14 shrink-0 touch-manipulation items-center justify-center border border-dashed border-lab-sky/50 text-lab-text/80 outline-none hover:bg-lab-blue/15 focus-visible:ring-2 focus-visible:ring-lab-blue disabled:opacity-50 [-webkit-tap-highlight-color:transparent]"
+          className={cn(
+            'flex h-14 shrink-0 touch-manipulation items-center justify-center border border-dashed border-lab-sky/50 text-lab-text/80 outline-none hover:bg-lab-blue/15 focus-visible:ring-2 focus-visible:ring-lab-blue disabled:opacity-50 [-webkit-tap-highlight-color:transparent]',
+            onCapture ? 'w-11' : 'size-14',
+          )}
         >
-          {readingFolder ? <Loader2 className="size-5 animate-spin" /> : <FolderPlus className="size-5" />}
+          {readingFolder ? <Loader2 className="size-5 animate-spin" aria-hidden="true" /> : <FolderPlus className="size-5" aria-hidden="true" />}
         </button>
         <div ref={row} className="flex min-w-0 flex-1 gap-2 overflow-x-auto overscroll-x-contain py-0.5 [scrollbar-width:none]">
           {photos.map((photo, index) => {
