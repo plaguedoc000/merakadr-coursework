@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { compressForUpload } from '../src/lib/compress.ts'
-import { displayUnit, fmt, pickScaleBar, units } from '../src/lib/format.ts'
+import { displayUnit, fmt, formatAreaMm2, formatLengthMm, pickScaleBar, units } from '../src/lib/format.ts'
 import { segmentQuad } from '../src/lib/geometry.ts'
 import { areaSig, calibrationSig, outline, totalsOf } from '../src/lib/measure.ts'
 import { photoFromServer } from '../src/lib/photos.ts'
@@ -115,4 +115,13 @@ test('Scale bars keep their true length from metres through nanometres', () => {
     assert.equal(bar.label, label)
     assert.ok(bar.px <= 80 && bar.px >= 30 && bar.px === bar.mm * ppm)
   }
+})
+
+test('formatLengthMm and formatAreaMm2 adapt units cleanly from nanometres to centimetres', () => {
+  assert.equal(formatLengthMm(0.00001), '10 нм')
+  assert.equal(formatLengthMm(0.001), '1 мкм')
+  assert.equal(formatLengthMm(0.25), '250 мкм')
+  assert.equal(formatLengthMm(86), '86 мм')
+  assert.deepEqual(formatAreaMm2(0.00002), { value: '20,0', unit: 'мкм²', secondary: null })
+  assert.deepEqual(formatAreaMm2(345.7), { value: '345,7', unit: 'мм²', secondary: '3,46 см²' })
 })

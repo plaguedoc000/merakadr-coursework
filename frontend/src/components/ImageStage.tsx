@@ -2,7 +2,7 @@ import { outline } from '@/lib/measure'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 import { Scan, StageFrame } from '@/components/Workspace'
-import { fmt, displayUnit, units } from '@/lib/format'
+import { fmt, displayUnit, formatLengthMm, units } from '@/lib/format'
 import { clamp, isConvex, MARKER_MM, perimeterMm, sides } from '@/lib/geometry'
 import { cn } from '@/lib/utils'
 import type { Photo, Pt, Quad, Segment, Tool } from '@/lib/types'
@@ -544,6 +544,18 @@ export default function ImageStage({
             onPointerDown={interactive ? (e) => grab(e, { kind: 'marker', start: toImage(e), orig: marker }) : undefined}
           />
         )}
+        {marker && !showSquare && !segment && (refType === 'grid' || refType === 'frame') && (
+          <polygon
+            points={toPoints(marker)}
+            fill="rgba(81,112,255,.04)"
+            stroke={BLUE}
+            strokeOpacity={0.65}
+            strokeWidth={1.5}
+            strokeDasharray="6 4"
+            vectorEffect="non-scaling-stroke"
+            pointerEvents="none"
+          />
+        )}
         {(segment || !showSquare ? markerDraft : (marker ?? markerDraft)).map((c, i) => (
           <g key={i}>
             <circle cx={c.x} cy={c.y} r={7 * u} fill={BLUE} stroke="#fff" strokeWidth={2} vectorEffect="non-scaling-stroke" style={glow} pointerEvents="none" />
@@ -638,13 +650,13 @@ export default function ImageStage({
           : 'crosshair'
   const showLens = ready && !!mouse && !!tool && !busy && !panning && !spaceDown && (!touch || dragging)
 
-  // Подпись линейки: мм и см по эталону с учётом перспективы, без эталона — пиксели
+  // Подпись линейки: автоматические единицы (нм / мкм / мм / см) с учётом перспективы, без эталона — пиксели
   let rulerText = ''
   if (ruler) {
     const px = Math.hypot(ruler.b.x - ruler.a.x, ruler.b.y - ruler.a.y)
     if (marker) {
       const mm = perimeterMm([ruler.a, ruler.b], marker, markerMm) / 2
-      rulerText = `${fmt(mm, 1)} мм (${fmt(mm / 10, 2)} см)`
+      rulerText = mm >= 10 && mm < 1000 ? `${formatLengthMm(mm)} (${fmt(mm / 10, 2)} см)` : formatLengthMm(mm)
     } else {
       rulerText = `${Math.round(px)} px`
     }
@@ -736,10 +748,29 @@ export default function ImageStage({
               top: clamp(top + ((segment.a.y + segment.b.y) / 2) * s + 10, 8, Math.max(8, size.h - 32)),
             }}
           >
-            ЭТАЛОН {fmt(segment.mm, segment.mm % 1 ? 1 : 0)} мм
+            ЭТАЛОН {formatLengthMm(segment.mm)}
           </div>
         )
       )}
+
+      {ready && marker && !segment && !showSquare && (refType === 'grid' || refType === 'frame') && !dragging && !tool && (() => {
+        const cxm = (marker[0].x + marker[1].x + marker[2].x + marker[3].x) / 4
+        const maxY = Math.max(marker[0].y, marker[1].y, marker[2].y, marker[3].y)
+        const sideLabel = refType === 'frame'
+          ? `РАМКА ${photo.server?.calibration?.paper ?? ''}`.trim()
+          : `${formatLengthMm(markerMm)} × ${formatLengthMm(markerMm)}`
+        return (
+          <div
+            className="pointer-events-none absolute -translate-x-1/2 border border-lab-blue/65 bg-lab-bg/85 px-1.5 py-0.5 font-mono text-[10px] font-medium whitespace-nowrap text-[#B8CCFF]"
+            style={{
+              left: clamp(left + cxm * s, 68, Math.max(68, size.w - 68)),
+              top: clamp(top + maxY * s + 6, 8, Math.max(8, size.h - 28)),
+            }}
+          >
+            {sideLabel}
+          </div>
+        )
+      })()}
 
       {showLens && mouse && <Lens photo={photo} point={mouse} s={s} left={left} top={top} size={size} shapes={shapes} finger={mobile && touch} />}
 

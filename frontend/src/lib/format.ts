@@ -17,6 +17,31 @@ export function fmt(value: number, digits = 1) {
   return f.format(value)
 }
 
+export function formatLengthMm(mm: number, digits = 1): string {
+  if (!Number.isFinite(mm)) return '—'
+  const abs = Math.abs(mm)
+  const unit: keyof typeof units = abs > 0 && abs < 0.001 ? 'нм' : abs > 0 && abs < 1 ? 'мкм' : abs >= 1000 ? 'м' : 'мм'
+  const val = mm / units[unit]
+  const d = Math.abs(val - Math.round(val)) < 1e-4 ? 0 : digits
+  return `${fmt(val, d)} ${unit}`
+}
+
+export function formatAreaMm2(mm2: number): { value: string; unit: string; secondary: string | null } {
+  if (!Number.isFinite(mm2)) return { value: '—', unit: 'мм²', secondary: null }
+  const abs = Math.abs(mm2)
+  if (abs > 0 && abs < 1e-6) {
+    return { value: fmt(mm2 / 1e-12, 1), unit: 'нм²', secondary: null }
+  }
+  if (abs > 0 && abs < 0.1) {
+    return { value: fmt(mm2 / 1e-6, 1), unit: 'мкм²', secondary: null }
+  }
+  return {
+    value: fmt(mm2, 1),
+    unit: 'мм²',
+    secondary: `${fmt(mm2 / 100, 2)} см²`,
+  }
+}
+
 export function today() {
   const d = new Date()
   const pad = (n: number) => String(n).padStart(2, '0')

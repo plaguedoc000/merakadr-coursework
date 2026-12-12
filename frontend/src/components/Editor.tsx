@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { AlertTriangle, Check, RotateCcw, ScanSearch } from 'lucide-react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { AlertTriangle, Check, CircleDot, Minus, Plus, RotateCcw, ScanSearch, Shapes } from 'lucide-react'
 import { toast } from 'sonner'
 import ImageStage, { MAX_ZOOM, type Line, type Norm } from '@/components/ImageStage'
-import Workspace, { AreaRow, REDO_ARROW, StageTitle, ToolRail, UNDO_ARROW } from '@/components/Workspace'
+import Workspace, { AreaRow, REDO_ARROW, StageTitle, ToolRail, UNDO_ARROW, type CalibrationPill } from '@/components/Workspace'
 import { api, type RefineMode } from '@/lib/api'
-import { fmt } from '@/lib/format'
+import { fmt, formatAreaMm2, formatLengthMm } from '@/lib/format'
 import { isConvex, MARKER_MM, orderQuad, segmentQuad, selfIntersects, sides } from '@/lib/geometry'
 import {
   formatSquareInput,
@@ -30,12 +30,28 @@ type Props = {
   picking: boolean
   otherSquareSizes?: number[]
   onApplySquareSizeToFolder?: (mm: number) => void
+  onOpenCalibration?: () => void
+  onOpenMetrics?: () => void
+  reviewBanner?: ReactNode
+  toolRequest?: { tool: Tool; seq: number } | null
   onChange: (fn: (p: Photo) => Partial<Photo>) => void
 }
 
 const ZOOMS = [1, 1.5, 2, 3, 4, 6, MAX_ZOOM]
+const ROUTINE_WARNINGS = new Set(['HIGH_UNCERTAINTY', 'VERIFY_PITCH', 'VERIFY_SCALE', 'FIXED_SETUP'])
 
-export default function Editor({ photo, norm, picking, otherSquareSizes = [], onApplySquareSizeToFolder, onChange }: Props) {
+export default function Editor({
+  photo,
+  norm,
+  picking,
+  otherSquareSizes = [],
+  onApplySquareSizeToFolder,
+  onOpenCalibration,
+  onOpenMetrics,
+  reviewBanner,
+  toolRequest,
+  onChange,
+}: Props) {
   const [tool, setTool] = useState<Tool | null>(null)
   const [zoom, setZoom] = useState(1)
   const [history, setHistory] = useState<Snapshot[]>([])
@@ -51,6 +67,19 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
   const [holeTarget, setHoleTarget] = useState<string | null>(null)
   const busyRef = useRef(false)
   const mobile = useMobile()
+
+  const lastToolSeq = useRef(toolRequest?.seq ?? 0)
+  useEffect(() => {
+    if (toolRequest && toolRequest.seq !== lastToolSeq.current) {
+      lastToolSeq.current = toolRequest.seq
+      setHoleTarget(null)
+      setRefinement('new')
+      setDraft([])
+      setMarkerDraft([])
+      setRuler(null)
+      setTool(toolRequest.tool)
+    }
+  }, [toolRequest])
 
   const sqMm = squareSizeMmOf(photo)
   const [sizeUnit, setSizeUnit] = useState<SquareUnit>('mm')
@@ -467,12 +496,14 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
   const scale = scaleOf(photo)
   const totals = totalsOf(photo)
   const hasArea = !!photo.marker && totals.count > 0
-  const area = hasArea ? fmt(totals.mm2, 1) : '—'
-  const areaCm2 = hasArea ? fmt(totals.mm2 / 100, 2) : null
+  const formattedArea = hasArea ? formatAreaMm2(totals.mm2) : { value: '—', unit: 'мм²', secondary: null }
+  const area = formattedArea.value
+  const areaUnit = formattedArea.unit
+  const areaCm2 = formattedArea.secondary
 
   const allWarningsMap = new Map<string, Warning>()
-  for (const w of scale?.warnings ?? []) if (w.code !== 'HIGH_UNCERTAINTY') allWarningsMap.set(w.code, w)
-  for (const w of totals.warnings) if (w.code !== 'HIGH_UNCERTAINTY') allWarningsMap.set(w.code, w)
+  for (const w of scale?.warnings ?? []) if (!ROUTINE_WARNINGS.has(w.code)) allWarningsMap.set(w.code, w)
+  for (const w of totals.warnings) if (!ROUTINE_WARNINGS.has(w.code)) allWarningsMap.set(w.code, w)
   const allWarnings = [...allWarningsMap.values()]
 
   const parsedLive = parseSquareSizeInput(sizeInput, sizeUnit)
@@ -480,8 +511,28 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
   const targetSqMm = parsedLive.ok ? parsedLive.mm : sqMm
   const isCustomSize = !SQUARE_PRESETS.includes(sqMm as (typeof SQUARE_PRESETS)[number])
   const otherDiffCount = otherSquareSizes.filter((mm) => mm !== targetSqMm).length
-  const customSquareLabel =
-    tool !== 'marker' && !photo.server?.calibration?.reference && photo.marker && !photo.segment && sqMm !== MARKER_MM ? formatSquareMm(sqMm) : null
+
+  const cal = photo.server?.calibration
+  const formatBadge =
+    photo.format === 'TIFF' ? `TIFF ${photo.bitDepth ?? 8} бит${photo.morePages ? ' · стр. 1' : ''}` : null
+
+  const calibrationPill: CalibrationPill | null = onOpenCalibration
+    ? !scale
+      ? { label: 'Задать эталон', warn: true, onClick: onOpenCalibration }
+      : cal?.reference === 'grid'
+        ? { label: 'Сетка', detail: `шаг ${fmt(cal.pitch_mm ?? 1, (cal.pitch_mm ?? 1) % 1 ? 2 : 0)} мм`, onClick: onOpenCalibration }
+        : cal?.reference === 'ruler'
+          ? { label: 'Линейка', detail: cal.segment_mm ? formatLengthMm(cal.segment_mm) : undefined, onClick: onOpenCalibration }
+          : cal?.reference === 'scale_bar'
+            ? { label: 'Плашка', detail: cal.segment_mm ? formatLengthMm(cal.segment_mm) : undefined, onClick: onOpenCalibration }
+            : cal?.reference === 'frame'
+              ? { label: 'Рамка', detail: cal.paper, onClick: onOpenCalibration }
+              : cal?.reference === 'preset'
+                ? { label: 'Оптика', detail: cal.label, onClick: onOpenCalibration }
+                : photo.segment
+                  ? { label: 'Отрезок', detail: formatLengthMm(photo.segment.mm), onClick: onOpenCalibration }
+                  : { label: 'Квадрат', detail: formatSquareMm(sqMm), onClick: onOpenCalibration }
+    : null
 
   const canUndo = history.length > 0 || draft.length > 0 || markerDraft.length > 0
   const canRedo = future.length > 0
@@ -490,7 +541,7 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
   const showDesktopBar =
     (!photo.marker && !tool) ||
     tool === 'marker' ||
-    (tool === 'area' && draft.length > 0) ||
+    (tool === 'area' && draft.length > 0 && !holeTarget) ||
     (tool === 'ruler' && !!ruler)
 
   let mobileHint = ''
@@ -499,14 +550,15 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
   } else if (tool === 'segment') {
     mobileHint = photo.segment ? 'Тяните концы отрезка' : 'Протяните линию по шкале'
   } else if (tool === 'auto') {
-    mobileHint = 'Касание или рамка'
+    mobileHint = refinement === 'add' ? 'Нажмите, чтобы добавить часть' : refinement === 'subtract' ? 'Нажмите, чтобы убрать лишнее' : 'Касание объекта или рамка'
   } else if (tool === 'area') {
-    mobileHint = draft.length ? `Точек: ${draft.length}` : 'Ставьте точки по краю'
+    mobileHint = holeTarget ? (draft.length ? `Отверстие: точек ${draft.length}` : 'Обведите отверстие внутри') : draft.length ? `Точек: ${draft.length}` : 'Ставьте точки по краю'
   } else if (tool === 'ruler') {
     mobileHint = 'Протяните линию на фото'
   } else if (!photo.marker) {
-    mobileHint = 'Эталон не найден'
+    mobileHint = 'Эталон не задан'
   }
+  const showMobileBar = !!(mobileHint || canUndo || canRedo || (toDelete && !draft.length) || (tool === 'area' && draft.length >= 3) || tool === 'marker' || tool === 'segment')
 
   const squareControls = (compact: boolean) => (
     <>
@@ -676,11 +728,14 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
         />
       }
     >
+      {reviewBanner}
+
       <StageTitle
         name={photo.name}
+        formatBadge={formatBadge}
         normed={!!norm}
-        squareLabel={customSquareLabel}
-        onEditSquare={() => switchTool('marker')}
+        reviewBadge={reviewBanner ? null : photo.review}
+        calibrationPill={calibrationPill}
       />
 
       {/* Десктоп: панель появляется только когда нужны конкретные кнопки (нет эталона, настройка квадрата, незамкнутый контур) */}
@@ -695,8 +750,17 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
             <>
               <span className="mr-auto flex items-center gap-1.5 font-medium text-lab-warn">
                 <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-                Эталон не найден — укажите его вручную
+                Эталон не найден — выберите способ калибровки
               </span>
+              {onOpenCalibration && (
+                <button
+                  type="button"
+                  onClick={onOpenCalibration}
+                  className="h-7 border border-lab-blue bg-lab-blue px-2.5 text-[11px] font-semibold text-white hover:brightness-110"
+                >
+                  АВТОПОИСК / ПРЕСЕТ
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => switchTool('marker')}
@@ -716,7 +780,7 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
 
           {tool === 'marker' && squareControls(false)}
 
-          {tool === 'area' && draft.length > 0 && (
+          {tool === 'area' && draft.length > 0 && !holeTarget && (
             <>
               <span className="mr-auto font-medium text-white">Точек: {draft.length}</span>
               {draft.length >= 3 && (
@@ -758,26 +822,133 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
       )}
 
       {tool === 'auto' && (
-        <div className="lab-actions flex shrink-0 items-center gap-1 overflow-x-auto text-xs">
-          {([['new', 'Объект'], ['add', '+ Добавить'], ['subtract', '− Убрать']] as const).map(([v, text]) =>
-            <button key={v} disabled={v !== 'new' && !toDelete} aria-pressed={refinement === v}
-              onClick={() => setRefinement(v)}>{text}</button>)}
-          <label className="flex items-center gap-1 px-2">Допуск
-            <input aria-label="Допуск" type="range" min="1" max="90" value={tolerance}
-              className="w-16 accent-lab-blue" onChange={e => setTolerance(Number(e.target.value))} />{tolerance}
+        <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-2 border border-lab-sky/25 bg-[#0A0D22]/90 px-2.5 py-1.5 font-mono text-xs lg:px-3">
+          <div className="flex shrink-0 border border-lab-sky/35" role="group" aria-label="Режим автовыделения">
+            {([
+              ['new', 'Выделить', null],
+              ['add', 'Добавить', <Plus key="p" className="size-3" aria-hidden="true" />],
+              ['subtract', 'Убрать', <Minus key="m" className="size-3" aria-hidden="true" />],
+            ] as const).map(([v, text, icon]) => (
+              <button
+                key={v}
+                type="button"
+                disabled={v !== 'new' && !toDelete}
+                aria-pressed={refinement === v}
+                title={
+                  v === 'new'
+                    ? 'Выделить новый объект (клик внутри или рамка)'
+                    : v === 'add'
+                      ? 'Присоединить пропущенный фрагмент к текущей области (или Shift + клик)'
+                      : 'Исключить тень, блик или фон из текущей области'
+                }
+                onClick={() => setRefinement(v)}
+                className={cn(
+                  'flex h-7 items-center gap-1 px-2.5 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-35',
+                  refinement === v
+                    ? v === 'subtract'
+                      ? 'bg-lab-blue text-white'
+                      : 'bg-lab-red text-white'
+                    : 'text-lab-text/80 hover:bg-white/[.05] hover:text-white',
+                )}
+              >
+                {icon}
+                <span>{text}</span>
+              </button>
+            ))}
+          </div>
+
+          <label className="flex items-center gap-2 text-[11px] text-lab-text/80" title="Чувствительность к отличиям цвета и яркости">
+            <span>Допуск</span>
+            <input
+              aria-label="Допуск"
+              type="range"
+              min="1"
+              max="90"
+              value={tolerance}
+              className="w-20 accent-lab-blue"
+              onChange={(e) => setTolerance(Number(e.target.value))}
+            />
+            <span className="w-5 text-right font-semibold text-white tabular-nums">{tolerance}</span>
           </label>
-          <label className="flex items-center gap-1"><input type="checkbox" checked={detectHoles} onChange={e => setDetectHoles(e.target.checked)} />Отверстия</label>
-          <span className="ml-auto hidden text-lab-text/70 xl:block">Щелчок или рамка</span>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={detectHoles}
+            onClick={() => setDetectHoles((v) => !v)}
+            title="Автоматически вычитать внутренние отверстия и просветы внутри объекта"
+            className={cn(
+              'flex h-7 items-center gap-1.5 border px-2.5 text-[11px] font-medium transition-colors',
+              detectHoles
+                ? 'border-lab-blue/70 bg-lab-blue/20 text-white'
+                : 'border-lab-sky/30 text-lab-text/65 hover:border-lab-sky/60 hover:text-white',
+            )}
+          >
+            <CircleDot className={cn('size-3.5 shrink-0', detectHoles ? 'text-lab-sky' : 'text-lab-text/45')} aria-hidden="true" />
+            <span>Отверстия</span>
+          </button>
+
+          <span className="ml-auto hidden text-[11px] text-lab-text/55 xl:inline">Клик по объекту или рамка</span>
         </div>
       )}
+
       {tool === 'area' && (holeTarget || (toDelete && !draft.length)) && (
-        <div className="lab-actions flex shrink-0 items-center gap-2 text-xs">
-          {holeTarget ? <><span>Обведите отверстие внутри области</span><button onClick={cancelDraft}>Отмена</button></> :
-            <><button onClick={() => setHoleTarget(toDelete!.id)}>Вычесть отверстие</button>
-              {!!toDelete?.holes?.length && <button onClick={() => {
-                remember()
-                onChange(ph => ({ areas: ph.areas.map(a => a.id === toDelete.id ? { ...a, holes: a.holes?.slice(0, -1), origin: 'corrected' } : a) }))
-              }}>Убрать последнее отверстие</button>}</>}
+        <div
+          className={cn(
+            'flex min-h-9 shrink-0 flex-wrap items-center gap-2 border px-3 py-1.5 font-mono text-xs',
+            holeTarget ? 'border-lab-red/60 bg-lab-red/12' : 'border-lab-sky/25 bg-[#0A0D22]/90',
+          )}
+        >
+          {holeTarget ? (
+            <>
+              <span className="mr-auto font-medium text-white">
+                Обведите отверстие внутри области{draft.length > 0 ? ` · точек: ${draft.length}` : ''}
+              </span>
+              {draft.length >= 3 && (
+                <button
+                  type="button"
+                  onClick={closeDraft}
+                  className="h-7 bg-lab-red px-3 text-[11px] font-semibold tracking-[.06em] text-white hover:brightness-110"
+                >
+                  ВЫЧЕСТЬ (Enter)
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={cancelDraft}
+                className="h-7 border border-lab-sky/40 px-2.5 text-[11px] text-lab-text hover:border-lab-red/60 hover:text-white"
+              >
+                Отмена
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => setHoleTarget(toDelete!.id)}
+                className="flex h-7 items-center gap-1.5 border border-lab-red/60 bg-lab-red/15 px-2.5 text-[11px] font-semibold text-white hover:bg-lab-red/28"
+              >
+                <CircleDot className="size-3.5 text-lab-red" aria-hidden="true" />
+                Вычесть отверстие
+              </button>
+              {!!toDelete?.holes?.length && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    remember()
+                    onChange((ph) => ({
+                      areas: ph.areas.map((a) =>
+                        a.id === toDelete.id ? { ...a, holes: a.holes?.slice(0, -1), origin: 'corrected' } : a,
+                      ),
+                    }))
+                  }}
+                  className="h-7 border border-lab-sky/40 px-2.5 text-[11px] text-lab-text hover:border-lab-sky hover:text-white"
+                >
+                  Убрать отверстие ({toDelete.holes.length})
+                </button>
+              )}
+            </>
+          )}
         </div>
       )}
       <ImageStage
@@ -809,8 +980,23 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
         overlay={
           mobile && (
             <div className="pointer-events-none absolute right-2 bottom-2 left-2 z-10 flex items-end justify-between gap-2">
-              <div className="flex items-baseline gap-1.5 border border-lab-red bg-lab-bg/92 px-2.5 py-1 font-mono text-[13px] font-semibold whitespace-nowrap text-white shadow-[0_0_14px_rgba(224,30,60,.45)]">
-                <span>S = {area} мм²</span>
+              <div className="flex items-center gap-1.5">
+                <div className="flex items-baseline gap-1.5 border border-lab-red bg-lab-bg/92 px-2.5 py-1 font-mono text-[13px] font-semibold whitespace-nowrap text-white shadow-[0_0_14px_rgba(224,30,60,.45)]">
+                  <span>
+                    S = {area} {areaUnit}
+                  </span>
+                </div>
+                {onOpenMetrics && (
+                  <button
+                    type="button"
+                    onClick={onOpenMetrics}
+                    aria-label="Метрики"
+                    className="pointer-events-auto flex h-[30px] items-center gap-1 border border-lab-sky/55 bg-lab-bg/92 px-2 font-mono text-[11px] font-medium text-white"
+                  >
+                    <Shapes className="size-3.5 text-lab-sky" aria-hidden="true" />
+                    <span>Метрики</span>
+                  </button>
+                )}
               </div>
               {allWarnings.length > 0 && (
                 <button
@@ -829,12 +1015,16 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
 
       <AreaRow
         value={area}
+        unit={areaUnit}
         cm2={areaCm2}
         missingMarker={!photo.marker}
+        hasMetrics={photo.areas.some((a) => a.closed)}
+        onOpenMetrics={onOpenMetrics}
+        onOpenCalibration={onOpenCalibration}
         warnings={allWarnings}
       />
 
-      {mobile && (
+      {mobile && showMobileBar && (
         <div className="flex h-11 shrink-0 items-center gap-1.5 font-mono text-[10px] font-semibold tracking-[.06em]">
           {(tool === 'marker' || tool === 'segment') && (
             <Toggle

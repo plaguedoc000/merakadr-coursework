@@ -9,6 +9,52 @@ from .geometry import apply_transform, build_calibration
 from .imaging import resize_max
 
 
+def _refine_subdivision(spectrum, a, b, n):
+    """Если спектр поймал крупные деления (5 мм или 10 мм), но по обеим осям
+    есть выраженный конструктивный пик мелких 1-мм линий (5× или 10×),
+    уточняем базис до мелкой сетки, не затрагивая однородные сетки."""
+    c = n // 2
+
+    def local_peak(vec):
+        x, y = int(round(c + vec[0])), int(round(c + vec[1]))
+        if not (3 <= x < n - 3 and 3 <= y < n - 3):
+            return None, None
+        patch = spectrum[y - 3 : y + 4, x - 3 : x + 4]
+        dy, dx = np.unravel_index(np.argmax(patch), patch.shape)
+        py, px = y - 3 + dy, x - 3 + dx
+        val = float(spectrum[py, px])
+        p = np.log(1 + spectrum[py - 1 : py + 2, px - 1 : px + 2].astype(float))
+
+        def peak(q):
+            return 0.5 * (q[0] - q[2]) / min(-1e-8, q[0] + q[2] - 2 * q[1])
+
+        return val, np.array([px + peak(p[1]), py + peak(p[:, 1])]) - c
+
+    for m in (5, 10):
+        refined = []
+        for v in (a, b):
+            if np.linalg.norm(m * v) > n * 0.44:
+                break
+            vm, rv = local_peak(m * v)
+            v_prev, _ = local_peak((m - 1) * v)
+            v_prev2, _ = local_peak((m - 2) * v)
+            v_next, _ = local_peak((m + 1) * v) if np.linalg.norm((m + 1) * v) <= n * 0.46 else (None, None)
+            if vm is None or v_prev is None or v_prev2 is None:
+                break
+            if m == 10:
+                v5, _ = local_peak(5 * v)
+                if v5 is not None and vm <= v5:
+                    break
+            neighbors = [v_prev, v_prev2] + ([v_next] if v_next is not None else [])
+            if vm > 1.32 * max(neighbors) and (v_next is None or vm > 1.45 * v_next):
+                refined.append(rv)
+            else:
+                break
+        if len(refined) == 2:
+            return refined[0], refined[1]
+    return a, b
+
+
 def _patch_spectrum(tile, window):
     n = len(tile)
     flat = tile - cv2.GaussianBlur(tile, (0, 0), 4.0)
@@ -46,6 +92,7 @@ def _patch_spectrum(tile, window):
         for b in vectors[i + 1 :]:
             ratio = np.linalg.norm(a) / np.linalg.norm(b)
             if 0.56 < ratio < 1.8 and abs(a @ b) < 0.45 * np.linalg.norm(a) * np.linalg.norm(b):
+                a, b = _refine_subdivision(spectrum, a, b, n)
                 return np.stack((a, b)) / n
 
 

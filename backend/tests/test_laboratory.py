@@ -422,3 +422,25 @@ def test_signed_tiff_and_bad_correction(client):
         ).status_code
         == 422
     )
+
+
+def test_hierarchical_millimeter_paper_does_not_alias_to_5mm():
+    w, h, pitch = 1600, 1200, 10
+    canvas = np.full((h, w), 240, dtype=np.uint8)
+    for k in range(w // pitch + 1):
+        x = k * pitch
+        if x < w:
+            cv2.line(canvas, (x, 0), (x, h), 120 if k % 10 == 0 else (165 if k % 5 == 0 else 205), 2 if k % 10 == 0 else 1)
+    for k in range(h // pitch + 1):
+        y = k * pitch
+        if y < h:
+            cv2.line(canvas, (0, y), (w, y), 120 if k % 10 == 0 else (165 if k % 5 == 0 else 205), 2 if k % 10 == 0 else 1)
+    M = cv2.getPerspectiveTransform(
+        np.float32([[0, 0], [w, 0], [w, h], [0, h]]),
+        np.float32([[80, 50], [w - 60, 70], [w - 20, h - 40], [40, h - 20]]),
+    )
+    tilted = cv2.GaussianBlur(cv2.warpPerspective(canvas, M, (w, h), borderValue=235), (3, 3), 0.6)
+    cal = detect_grid(tilted, pitch_mm=1.0)
+    assert cal is not None
+    # Не должен «залипать» на 5-мм (~46.5 пикс/мм) или 10-мм (~93 пикс/мм) деления
+    assert 8.5 < cal["px_per_mm"] < 10.2

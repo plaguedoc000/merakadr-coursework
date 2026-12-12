@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Camera, Check, FolderPlus, LayoutGrid, LayoutList, Loader2, Plus, X } from 'lucide-react'
 import FolderBrowser, { type FolderBrowserProps } from '@/components/FolderBrowser'
-import { fmt } from '@/lib/format'
-import { scaleOf, totalsOf } from '@/lib/measure'
+import { formatAreaMm2 } from '@/lib/format'
+import { outline, scaleOf, totalsOf } from '@/lib/measure'
 import type { Photo } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
@@ -140,7 +140,11 @@ export default function PhotoList({
           const hasMarker = !!scaleInfo
           const hasContour = photo.areas.some((a) => a.closed)
           const areaMm2 = hasMarker && hasContour ? totalsOf(photo).mm2 : 0
-          const warnings = photo.server?.warnings ?? []
+          const areaFormatted = areaMm2 > 0 ? formatAreaMm2(areaMm2) : null
+          const warnings = (photo.server?.warnings ?? []).filter(
+            (w) => !['HIGH_UNCERTAINTY', 'VERIFY_PITCH', 'VERIFY_SCALE', 'FIXED_SETUP'].includes(w.code),
+          )
+          const reviewStatus = photo.review?.status
 
           const s = photo.width && photo.height ? (common && normed.includes(photo) ? common / scaleInfo!.ppm : fit(photo)) : 0
           const wPct = s ? ((photo.width * s) / BOX_W) * 100 : 100
@@ -199,9 +203,10 @@ export default function PhotoList({
                       {photo.areas
                         .filter((a) => a.closed)
                         .map((a) => (
-                          <polygon
+                          <path
                             key={a.id}
-                            points={a.points.map((p) => `${p.x},${p.y}`).join(' ')}
+                            fillRule="evenodd"
+                            d={outline(a)}
                             fill="rgba(224,30,60,.16)"
                             stroke="#E01E3C"
                             strokeWidth={2}
@@ -245,9 +250,25 @@ export default function PhotoList({
                   </span>
                 )}
 
-                {/* Статус-индикаторы миниатюры: только площадь, отсутствие эталона или замечание */}
-                {!picking && photo.status === 'ready' && (!hasMarker || areaMm2 > 0 || warnings.length > 0) && (
+                {/* Статус-индикаторы миниатюры: проверка, площадь, отсутствие эталона или замечание */}
+                {!picking && photo.status === 'ready' && (!hasMarker || areaFormatted || warnings.length > 0 || reviewStatus === 'approved' || reviewStatus === 'rejected') && (
                   <span className="pointer-events-none absolute top-1.5 right-1.5 flex max-w-[calc(100%-36px)] items-center gap-1">
+                    {reviewStatus === 'approved' && (
+                      <span
+                        title="Подтверждён при проверке"
+                        className="flex size-5 shrink-0 items-center justify-center border border-emerald-400/70 bg-lab-bg/92 text-emerald-300"
+                      >
+                        <Check className="size-3" strokeWidth={2.5} aria-hidden="true" />
+                      </span>
+                    )}
+                    {reviewStatus === 'rejected' && (
+                      <span
+                        title={photo.review?.reason ? `Отклонён: ${photo.review.reason}` : 'Отклонён при проверке'}
+                        className="flex size-5 shrink-0 items-center justify-center border border-lab-red/80 bg-lab-bg/92 text-[#FF99A8]"
+                      >
+                        <X className="size-3" strokeWidth={2.5} aria-hidden="true" />
+                      </span>
+                    )}
                     {warnings.length > 0 && (
                       <span
                         title={warnings.map((w) => w.message).join(' · ')}
@@ -261,10 +282,10 @@ export default function PhotoList({
                         <AlertTriangle className="size-2.5 shrink-0" aria-hidden="true" />
                         {!compact && 'Нет эталона'}
                       </span>
-                    ) : areaMm2 > 0 ? (
+                    ) : areaFormatted ? (
                       <span className="truncate border border-lab-red/70 bg-lab-bg/90 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-white tabular-nums">
-                        {fmt(areaMm2)}
-                        {!compact && ' мм²'}
+                        {areaFormatted.value}
+                        {!compact && ` ${areaFormatted.unit}`}
                       </span>
                     ) : null}
                   </span>

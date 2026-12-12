@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react'
-import { AlertTriangle, Redo2, Ruler, Trash2, Undo2, Wand2, X } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, Redo2, Ruler, ScanLine, Shapes, Trash2, Undo2, Wand2, X } from 'lucide-react'
 import type { Tool, Warning } from '@/lib/types'
 import { useMobile } from '@/lib/useMobile'
 import { cn } from '@/lib/utils'
@@ -435,29 +435,74 @@ export function Scan() {
   )
 }
 
+export type CalibrationPill = {
+  label: string
+  detail?: string
+  warn?: boolean
+  onClick: () => void
+}
+
 export function StageTitle({
   name,
+  formatBadge,
   normed,
-  squareLabel,
-  onEditSquare,
+  reviewBadge,
+  calibrationPill,
 }: {
   name: string
+  formatBadge?: string | null
   normed?: boolean
-  squareLabel?: string | null
-  onEditSquare?: () => void
+  reviewBadge?: { status: 'approved' | 'rejected' | 'pending'; reason?: string } | null
+  calibrationPill?: CalibrationPill | null
 }) {
   return (
-    <div className="flex min-h-6 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] font-medium text-lab-text/75 lg:min-h-7 lg:text-xs">
-      <span className="min-w-0 truncate text-lab-text">{name}</span>
-      {normed && <span className="shrink-0 bg-lab-blue px-2 py-[2px] text-[10.5px] font-semibold text-white">ОДИН МАСШТАБ</span>}
-      {squareLabel && onEditSquare && (
+    <div className="flex min-h-7 shrink-0 items-center justify-between gap-2 font-mono text-[11px] font-medium text-lab-text/75 lg:text-xs">
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="min-w-0 truncate text-lab-text" title={name}>
+          {name}
+        </span>
+        {formatBadge && (
+          <span className="hidden shrink-0 border border-lab-sky/35 bg-[#0A0D22] px-1.5 py-[2px] text-[10px] font-medium text-lab-sky sm:inline">
+            {formatBadge}
+          </span>
+        )}
+        {normed && <span className="shrink-0 bg-lab-blue px-2 py-[2px] text-[10.5px] font-semibold text-white">ОДИН МАСШТАБ</span>}
+        {reviewBadge && reviewBadge.status !== 'pending' && (
+          <span
+            title={reviewBadge.reason || undefined}
+            className={cn(
+              'hidden shrink-0 items-center gap-1 border px-1.5 py-[2px] text-[10px] font-semibold sm:inline-flex',
+              reviewBadge.status === 'approved'
+                ? 'border-emerald-400/50 bg-emerald-500/12 text-emerald-300'
+                : 'border-lab-red/60 bg-lab-red/15 text-[#FF99A8]',
+            )}
+          >
+            {reviewBadge.status === 'approved' ? <Check className="size-3" aria-hidden="true" /> : <X className="size-3" aria-hidden="true" />}
+            {reviewBadge.status === 'approved' ? 'Принят' : reviewBadge.reason ? `Отклонён: ${reviewBadge.reason}` : 'Отклонён'}
+          </span>
+        )}
+      </div>
+
+      {calibrationPill && (
         <button
           type="button"
-          onClick={onEditSquare}
-          title="Задан нестандартный размер квадрата-эталона — нажмите, чтобы изменить"
-          className="shrink-0 border border-lab-blue/55 bg-lab-blue/14 px-2 py-[2px] text-[10.5px] font-medium text-[#9BB8FF] transition-colors hover:border-lab-blue hover:bg-lab-blue/25 hover:text-white"
+          onClick={calibrationPill.onClick}
+          title="Настроить эталон, шаг сетки, пресет оптики или скачать печатную рамку"
+          className={cn(
+            'flex h-7 shrink-0 items-center gap-1.5 border px-2 text-[11px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-lab-blue sm:px-2.5',
+            calibrationPill.warn
+              ? 'border-lab-warn/70 bg-lab-warn/14 text-lab-warn hover:bg-lab-warn/22'
+              : 'border-lab-blue/55 bg-lab-blue/14 text-[#B8CCFF] hover:border-lab-blue hover:bg-lab-blue/26 hover:text-white',
+          )}
         >
-          квадрат {squareLabel}
+          {calibrationPill.warn ? (
+            <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+          ) : (
+            <ScanLine className="size-3.5 shrink-0 text-lab-sky" aria-hidden="true" />
+          )}
+          <span className="font-semibold text-white">{calibrationPill.label}</span>
+          {calibrationPill.detail && <span className="hidden text-[#9BB8FF] sm:inline">{calibrationPill.detail}</span>}
+          <ChevronDown className="size-3 shrink-0 opacity-75" aria-hidden="true" />
         </button>
       )}
     </div>
@@ -466,16 +511,24 @@ export function StageTitle({
 
 export type AreaRowProps = {
   value: string
+  unit?: string
   cm2?: string | null
   missingMarker?: boolean
+  hasMetrics?: boolean
+  onOpenMetrics?: () => void
+  onOpenCalibration?: () => void
   warnings?: Warning[]
 }
 
-// Строка результата под фото: площадь (мм² и см²) и замечания при наличии проблем
+// Строка результата под фото: площадь, кнопка «Метрики» и замечания при наличии проблем
 export function AreaRow({
   value,
+  unit = 'мм²',
   cm2,
   missingMarker,
+  hasMetrics = false,
+  onOpenMetrics,
+  onOpenCalibration,
   warnings = [],
 }: AreaRowProps) {
   const [warnOpen, setWarnOpen] = useState(false)
@@ -500,17 +553,40 @@ export function AreaRow({
         className="flex items-baseline gap-2.5 border border-lab-red bg-[#070918] px-3.5 py-1.5 whitespace-nowrap shadow-[0_0_20px_rgba(224,30,60,.4)]"
         aria-live="polite"
       >
-        <span className="text-[17px] leading-tight font-semibold text-white tabular-nums">S = {value} мм²</span>
-        {cm2 && <span className="text-[13.5px] font-medium text-lab-text/85 tabular-nums">{cm2} см²</span>}
+        <span className="text-[17px] leading-tight font-semibold text-white tabular-nums">
+          S = {value} {unit}
+        </span>
+        {cm2 && <span className="text-[13.5px] font-medium text-lab-text/85 tabular-nums">{cm2}</span>}
       </div>
+
+      {onOpenMetrics && (
+        <button
+          type="button"
+          onClick={onOpenMetrics}
+          title="Полная морфометрия: Ферет, эллипс, форма, отверстия и интенсивность TIFF"
+          className={cn(
+            'flex h-[38px] items-center gap-1.5 border px-3 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-lab-blue',
+            hasMetrics
+              ? 'border-lab-sky/50 bg-[#0A0D22] text-white hover:border-lab-blue hover:bg-lab-blue/18'
+              : 'border-lab-sky/28 bg-[#070918]/70 text-lab-text/75 hover:border-lab-sky/55 hover:text-white',
+          )}
+        >
+          <Shapes className="size-3.5 shrink-0 text-lab-sky" aria-hidden="true" />
+          <span>Метрики</span>
+        </button>
+      )}
 
       {(missingMarker || warnings.length > 0) && (
         <div className="ml-auto flex items-center gap-2">
           {missingMarker && (
-            <span className="flex items-center gap-1.5 border border-lab-warn/70 bg-lab-warn/15 px-3 py-1.5 text-xs font-medium text-lab-warn">
+            <button
+              type="button"
+              onClick={onOpenCalibration}
+              className="flex items-center gap-1.5 border border-lab-warn/70 bg-lab-warn/15 px-3 py-1.5 text-xs font-medium text-lab-warn transition-colors hover:bg-lab-warn/25"
+            >
               <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
               Эталон не найден
-            </span>
+            </button>
           )}
 
           {warnings.length > 0 && (

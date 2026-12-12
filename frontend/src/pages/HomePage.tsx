@@ -4,7 +4,7 @@ import { AlertTriangle, ImagePlus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import AppHeader from '@/components/AppHeader'
 import CompareView from '@/components/CompareView'
-import Laboratory from '@/components/Laboratory'
+import { useLaboratory } from '@/components/Laboratory'
 import Editor from '@/components/Editor'
 import EmptyState, { FolderEmptyState, LoadingState } from '@/components/EmptyState'
 import PhotoList, { PhotoStrip } from '@/components/PhotoList'
@@ -29,7 +29,7 @@ import { areaSig, scaleOf, squareSizeMmOf } from '@/lib/measure'
 import { normalizeCameraFile } from '@/lib/camera'
 import { activeWorkspace, createPhoto, isImageFile, photoFromServer, scaleFromServer } from '@/lib/photos'
 import { downloadBlob } from '@/lib/report'
-import type { Photo } from '@/lib/types'
+import type { Photo, Tool } from '@/lib/types'
 import { useMobile } from '@/lib/useMobile'
 import { useServerSync } from '@/lib/useServerSync'
 
@@ -47,6 +47,7 @@ export default function HomePage() {
   const [confirmDeleteFolder, setConfirmDeleteFolder] = useState<string | null>(null)
   const [pendingNavigation, setPendingNavigation] = useState<string | null>(null)
   const [activeId, setActiveId] = useState<string | null>(null)
+  const [toolRequest, setToolRequest] = useState<{ tool: Tool; seq: number } | null>(null)
   // «Масштабирование»: picking — идёт выбор фото, picked — выбранные по порядку, normIds — уже приведённые
   const [picking, setPicking] = useState(false)
   const mobile = useMobile()
@@ -707,6 +708,40 @@ export default function HomePage() {
     [folderPhotos],
   )
 
+  const lab = useLaboratory({
+    group: currentGroup,
+    folder: currentFolder,
+    photos,
+    active,
+    flush: sync.flush,
+    replace: (image) => {
+      const local = photosRef.current.find((p) => p.serverId === image.id)
+      if (!local || sync.isDirty(local)) return
+      const { photo, links } = photoFromServer(image)
+      photo.id = local.id
+      sync.register(photo, links)
+      updatePhoto(local.id, photo)
+    },
+    onReview: (id, review) => updatePhoto(id, { review }),
+    open: (p) => {
+      if (p.folderPath !== currentFolder) {
+        setPendingNavigation(p.id)
+        openFolder(p.folderPath)
+      } else setActiveId(p.id)
+    },
+    onSelectTool: (tool) => setToolRequest((prev) => ({ tool, seq: (prev?.seq ?? 0) + 1 })),
+  })
+
+  function downloadOriginal() {
+    if (!active?.serverId) return
+    const a = document.createElement('a')
+    a.href = api.original(active.serverId)
+    a.download = active.name
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+  }
+
   let view
   if (picking) {
     view = (
@@ -734,6 +769,10 @@ export default function HomePage() {
         picking={picking}
         otherSquareSizes={otherSquareSizes}
         onApplySquareSizeToFolder={applySquareSizeToFolder}
+        onOpenCalibration={() => lab.openPage('scale')}
+        onOpenMetrics={() => lab.openPage('metrics')}
+        reviewBanner={lab.reviewBanner}
+        toolRequest={toolRequest}
         onChange={(fn) => updatePhoto(active.id, fn)}
       />
     )
@@ -772,38 +811,23 @@ export default function HomePage() {
         picking={picking}
         normalized={!!appliedIds}
         hasPhotos={folderPhotos.length > 0}
+        hasActivePhoto={!!active?.serverId}
+        inFolder={!!currentFolder}
         comparableCount={comparablePhotos.length}
+        batchRunning={lab.batchRunning}
+        batchProgress={lab.batchProgress}
+        onOpenBatch={() => lab.openPage('batch')}
+        onOpenPrintFrame={() => lab.openPage('print')}
+        onDownloadOriginal={downloadOriginal}
         onScale={toggleScaleMode}
         onSaveCsv={() => void saveReport()}
         onSaveFiles={() => void saveFiles()}
         onSaveZip={() => void saveZip()}
       />
-      {!picking && <Laboratory
-        key={currentGroup}
-        group={currentGroup}
-        folder={currentFolder}
-        photos={photos}
-        active={active}
-        flush={sync.flush}
-        replace={image => {
-          const local = photosRef.current.find(p => p.serverId === image.id)
-          if (!local || sync.isDirty(local)) return
-          const { photo, links } = photoFromServer(image)
-          photo.id = local.id
-          sync.register(photo, links)
-          updatePhoto(local.id, photo)
-        }}
-        onReview={(id, review) => updatePhoto(id, { review })}
-        open={p => {
-          if (p.folderPath !== currentFolder) {
-            setPendingNavigation(p.id)
-            openFolder(p.folderPath)
-          } else setActiveId(p.id)
-        }}
-      />}
       <Shell panel={panel} hideRail={picking}>
         {view}
       </Shell>
+      {lab.dialog}
 
       {/* Фирменное модальное окно подтверждения удаления папки вместо нативного window.confirm */}
       {confirmDeleteFolder && (
