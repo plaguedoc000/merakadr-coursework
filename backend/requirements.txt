@@ -7,3 +7,8 @@ opencv-python-headless>=4.8
 pillow>=10.1
 # фото с iPhone (HEIC). Если не ставится — удалите строку, всё остальное работает.
 pillow-heif>=0.16
+tifffile>=2026.11.26
+imagecodecs>=2026.11.11
+shapely>=2.2.0
+reportlab>=5.1.0
+tesserocr>=2.13.0

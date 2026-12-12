@@ -16,8 +16,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import config, service
+from . import batches, config, segmentation, service
 from .contour import autocontour
+from .frames import frame_pdf
+from .references import optics
 from .errors import AppError, bad_input
 from .imaging import HEIC_SUPPORTED, encode, resize_max
 from .routers import auth
@@ -30,7 +32,7 @@ auth.set_store(store)
 # Документация под /api/: на сервере наружу открыт только этот путь
 app = FastAPI(
     title="МераКадр API",
-    docs_url="/api/docs",
+    docs_url=None if config.OFFLINE else "/api/docs",
     redoc_url=None,
     openapi_url="/api/openapi.json",
     version=service.VERSION,
@@ -40,7 +42,8 @@ app = FastAPI(
         "а не в пикселях экрана. Учебный прототип, не медицинское изделие."
     ),
 )
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
+if not config.OFFLINE:
+    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
                    expose_headers=["Content-Disposition", "X-Preview-Scale"])
 app.include_router(auth.router)
 
@@ -59,7 +62,7 @@ async def _validation_error(_: Request, exc: RequestValidationError):
         loc = ".".join(str(x) for x in e.get("loc", []) if x != "body")
         parts.append(f"{loc}: {e.get('msg')}")
     return JSONResponse(status_code=422, content={"detail": {
-        "code": "VALIDATION_ERROR", "message": "Неверные данные запроса — " + "; ".join(parts), "errors": exc.errors()}},
+        "code": "VALIDATION_ERROR", "message": "Неверные данные запроса — " + "; ".join(parts), "errors": [{k: err[k] for k in ("loc", "msg", "type")} for err in exc.errors()]}},
     )
 
 
@@ -74,7 +77,12 @@ async def _unexpected(_: Request, exc: Exception):  # pragma: no cover
 Point = list[float]
 
 
+Reference = Literal["square", "smart", "frame", "grid", "ruler", "scale_bar"]
+
+
 class DetectRequest(BaseModel):
+    reference: Reference = "square"
+    pitch_mm: Optional[float] = Field(None, ge=.5, le=100)
     polarity: Literal["dark", "light", "color", "any"] = Field(
         "any", description="Эталон тёмный на светлом (dark), светлый на тёмном (light), цветной (color) или любой контрастный (any)")
     marker_size_mm: Optional[float] = Field(None, gt=0, description="Сторона эталона, мм (по умолчанию 10)")
@@ -82,7 +90,15 @@ class DetectRequest(BaseModel):
     perspective: Literal["auto", "on", "off"] = "auto"
 
 
+class Optics(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    px_per_mm: float = Field(ge=.01, le=1e10)
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+
+
 class CalibrationRequest(BaseModel):
+    preset: Optional[Optics] = None
     corners: Optional[list[Point]] = Field(None, description="4 угла эталона [[x,y]×4] в пикселях фото, в любом порядке")
     candidate_index: Optional[int] = Field(None, ge=0, description="Или номер кандидата из результата /detect")
     marker_size_mm: Optional[float] = Field(None, gt=0, description="Сторона эталона, мм")
@@ -92,6 +108,8 @@ class CalibrationRequest(BaseModel):
 
 
 class MeasurementRequest(BaseModel):
+    holes: list[list[Point]] = Field(default_factory=list, max_length=100)
+    origin: Literal["manual", "click", "corrected"] = "manual"
     shape: Literal["polygon", "circle", "ellipse"] = "polygon"
     points: Optional[list[Point]] = Field(None, description="polygon: ≥3 точки; circle: [центр, точка на краю] или 3 точки на окружности")
     ellipse: Optional[dict] = Field(None, description="ellipse: {cx, cy, rx, ry, angle_deg}")
@@ -100,6 +118,7 @@ class MeasurementRequest(BaseModel):
 
 
 class MeasurementPatch(BaseModel):
+    holes: Optional[list[list[Point]]] = Field(None, max_length=100)
     shape: Optional[Literal["polygon", "circle", "ellipse"]] = None
     points: Optional[list[Point]] = None
     ellipse: Optional[dict] = None
@@ -176,23 +195,31 @@ async def upload_images(
     request: Request,
     files: list[UploadFile] = File(..., description="Фото (можно несколько)"),
     detect: bool = Form(True, description="Сразу искать эталон и калибровать"),
+    reference: Reference = Form("square"),
     marker_size_mm: Optional[float] = Form(None, gt=0),
     group: Optional[str] = Form(None),
     folder_path: str = Form("", description="Относительный путь папки внутри библиотеки"),
 ):
     eff_group, owner_id, _ = _scope(request, group)
     results, errors = [], []
-    max_bytes = int(config.MAX_UPLOAD_MB * 1024 * 1024)
     def _ingest_one(filename: str, data: bytes) -> dict:
         meta, _ = store.add_image(filename, data, group=eff_group, folder_path=folder_path, owner_id=owner_id)
         if detect:
-            meta = service.run_detection(store, meta["id"], marker_size_mm=marker_size_mm)
+            try:
+                meta = service.run_detection(store, meta["id"], marker_size_mm=marker_size_mm, reference=reference)
+            except AppError as exc:
+                if exc.code != "REFERENCE_NOT_FOUND":
+                    store.delete(meta["id"])
+                    raise
+                meta = store.update(meta["id"], detection=dict(found=False, candidates=[], best=None,
+                                                               warnings=[exc.to_dict()]))
         return service.image_view(meta)
 
     for f in files:
         t0 = time.perf_counter()
         try:
             # Читаем не больше лимита + 1 байт, чтобы крупный файл не занимал всю память сервера
+            max_bytes = int(config.upload_limit(f.filename or "") * 1024**2)
             data = await f.read(max_bytes + 1)
             # Выносим декодирование и OpenCV-поиск эталона в пул потоков, чтобы не блокировать event loop
             v = await asyncio.to_thread(_ingest_one, f.filename or "photo.jpg", data)
@@ -296,17 +323,30 @@ def image_preview(image_id: str, request: Request, max_side: int = Query(800, ge
 
 # ---------------------------------------------------------------- эталон
 
+@app.get("/api/frame.pdf", tags=["Эталон"])
+def print_frame(paper: Literal["A3", "A4", "A5", "Letter"] = "A4", grid: bool = True):
+    return Response(frame_pdf(paper, grid), media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="MeraKadr-{paper}.pdf"'})
+
+
 @app.post("/api/images/{image_id}/detect", tags=["Эталон"], summary="Найти эталон автоматически")
 def detect(image_id: str, request: Request, body: DetectRequest = DetectRequest()):
     _require_image(image_id, request)
-    meta = service.run_detection(store, image_id, body.polarity, body.marker_size_mm, body.auto_calibrate, body.perspective)
+    meta = service.run_detection(store, image_id, body.polarity, body.marker_size_mm, body.auto_calibrate, body.perspective, body.reference, body.pitch_mm)
     return service.image_view(meta)
 
 
 @app.put("/api/images/{image_id}/calibration", tags=["Эталон"],
          summary="Задать эталон: 4 угла квадрата, отрезок известной длины, выбрать кандидата или поменять сторону эталона")
 def put_calibration(image_id: str, body: CalibrationRequest, request: Request):
-    _require_image(image_id, request)
+    meta = _require_image(image_id, request)
+    if body.preset:
+        p = body.preset
+        cal = optics(meta, p.name, p.px_per_mm, p.width, p.height)
+        from .storage import now_iso
+        cal["updated_at"] = now_iso()
+        store.clear_cache(image_id)
+        return service.image_view(store.update(image_id, calibration=cal, review=None))
     meta = service.set_calibration(store, image_id, body.corners, body.candidate_index, body.marker_size_mm, body.perspective,
                                    body.segment, body.segment_mm)
     return service.image_view(meta)
@@ -328,7 +368,7 @@ def delete_calibration(image_id: str, request: Request):
 @app.post("/api/images/{image_id}/measurements", tags=["Измерения"], summary="Измерить площадь обводки (и сохранить)")
 def add_measurement(image_id: str, body: MeasurementRequest, request: Request):
     _require_image(image_id, request)
-    return service.add_measurement(store, image_id, body.shape, body.points, body.ellipse, body.label, body.save)
+    return service.add_measurement(store, image_id, body.shape, body.points, body.ellipse, body.label, body.save, body.holes, body.origin)
 
 
 @app.get("/api/images/{image_id}/measurements", tags=["Измерения"])
@@ -340,7 +380,7 @@ def list_measurements(image_id: str, request: Request):
 def patch_measurement(image_id: str, mid: str, body: MeasurementPatch, request: Request):
     _require_image(image_id, request)
     return service.update_measurement(store, image_id, mid, shape=body.shape, points=body.points,
-                                      ellipse=body.ellipse, label=body.label)
+                                      ellipse=body.ellipse, label=body.label, holes=body.holes)
 
 
 @app.delete("/api/images/{image_id}/measurements/{mid}", tags=["Измерения"])
@@ -396,13 +436,14 @@ def export_csv(request: Request,
                image_ids: Optional[str] = Query(None, description="id через запятую; пусто — все"),
                group: Optional[str] = None,
                sep: Literal[";", ",", "tab"] = ";",
+               extended: bool = False,
                decimal: Literal[",", "."] = ",",
                tz: Optional[int] = Query(None, ge=-840, le=840, description="Часовой пояс для даты: минуты от UTC (Москва — 180)")):
     parsed_ids = _ids(image_ids)
     _check_ids_access(parsed_ids, request)
     eff_group, owner_id, public_only = _scope(request, group)
     rows = service.export_rows(store, parsed_ids, eff_group, owner_id=owner_id, public_only=public_only)
-    data = service.to_csv(rows, "\t" if sep == "tab" else sep, decimal, tz)
+    data = service.to_csv(rows, "\t" if sep == "tab" else sep, decimal, tz, extended)
     return Response(data, media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": 'attachment; filename="measurements.csv"'})
 
@@ -430,3 +471,58 @@ def export_zip(request: Request,
     data = service.export_zip(store, parsed_ids, eff_group, px_per_mm, mode, owner_id=owner_id, public_only=public_only)
     return Response(data, media_type="application/zip",
                     headers={"Content-Disposition": 'attachment; filename="onescale_report.zip"'})
+
+
+class RefineRequest(BaseModel):
+    point: Point = Field(min_length=2, max_length=2)
+    mode: Literal["new", "add", "subtract"] = "new"
+    current: Optional[list[Point]] = Field(None, max_length=20000)
+    holes: list[list[Point]] = Field(default_factory=list, max_length=100)
+    box: Optional[list[Point]] = Field(None, min_length=2, max_length=2)
+    tolerance: float = Field(25, ge=1, le=100)
+    detect_holes: bool = True
+
+
+@app.post("/api/images/{image_id}/refine", tags=["Измерения"])
+def refine(image_id: str, body: RefineRequest, request: Request):
+    return segmentation.refine(store, _require_image(image_id, request), **body.model_dump())
+
+
+class BatchRequest(BaseModel):
+    examples: list[str] = Field(default_factory=list, max_length=3)
+    targets: list[str] = Field(min_length=1, max_length=1000)
+    preset: Optional[Optics] = None
+
+
+def _owner(request):
+    return (auth.current_user(request) or {}).get("id")
+
+
+@app.post("/api/batches", tags=["Серия"], status_code=202)
+def start_batch(request: Request, body: BatchRequest):
+    ids = body.examples + body.targets
+    _check_ids_access(ids, request)
+    if len({store.get(i).get("group") for i in ids}) > 1:
+        raise bad_input("DIFFERENT_GROUPS", "Выберите кадры одной библиотеки")
+    return batches.submit(store, body.targets, body.examples, body.preset, _owner(request))
+
+
+@app.get("/api/batches/{key}", tags=["Серия"])
+def batch_status(key: str, request: Request):
+    return batches.status(key, _owner(request))
+
+
+@app.delete("/api/batches/{key}", tags=["Серия"])
+def cancel_batch(key: str, request: Request):
+    return batches.status(key, _owner(request), cancel=True)
+
+
+class Decision(BaseModel):
+    status: Literal["approved", "pending", "rejected"]
+    reason: str = Field("", max_length=500)
+
+
+@app.put("/api/images/{image_id}/review", tags=["Серия"])
+def review_image(image_id: str, body: Decision, request: Request):
+    _require_image(image_id, request)
+    return batches.review_image(store, image_id, body.status, body.reason)

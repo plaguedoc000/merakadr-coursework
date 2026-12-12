@@ -1,7 +1,7 @@
 // Фото хранятся на бэкенде: там ищется эталон и считаются площади. Здесь — состояние во вкладке
 
 import type { ApiImage } from './api'
-import { calibrationSig, pointsSig } from './measure'
+import { calibrationSig, areaSig } from './measure.ts'
 import type { Area, Photo, Pt, Quad } from './types'
 
 let nextId = 1
@@ -50,7 +50,7 @@ export function scaleFromServer(image: ApiImage): Pick<Photo, 'marker' | 'segmen
     segment,
     markerSizeMm,
     markerSource: cal.method,
-    server: { sig, pxPerMm: cal.px_per_mm, uncertaintyPct: cal.uncertainty_pct, warnings: [...warnMap.values()] },
+    server: { calibration: cal, sig, pxPerMm: cal.px_per_mm, uncertaintyPct: cal.uncertainty_pct, warnings: [...warnMap.values()] },
   }
 }
 
@@ -65,16 +65,18 @@ export function photoFromServer(image: ApiImage): { photo: Photo; links: AreaLin
     .filter((m) => m.shape === 'polygon' && m.points)
     .map((m) => {
       const points = m.points!.map(([x, y]) => ({ x, y }))
+      const holes = m.holes?.map((ring) => ring.map(([x, y]) => ({ x, y })))
       const id = newId('a')
-      links.push({ areaId: id, serverId: m.id, sig: pointsSig(points) })
+      links.push({ areaId: id, serverId: m.id, sig: areaSig({ points, holes }) })
       return {
         id,
-        points,
+        points, holes, origin: m.origin, intensity: m.intensity,
         closed: true,
         server:
           calSig && m.area_mm2 != null
             ? {
-                sig: `${calSig}|${pointsSig(points)}`,
+                sig: `${calSig}|${areaSig({ points, holes })}`,
+                metrics: m,
                 areaMm2: m.area_mm2,
                 perimeterMm: m.perimeter_mm ?? 0,
                 uncertaintyPct: m.uncertainty_pct ?? 0,
@@ -87,6 +89,10 @@ export function photoFromServer(image: ApiImage): { photo: Photo; links: AreaLin
     id: newId('p'),
     serverId: image.id,
     name: image.filename,
+    format: image.format,
+    bitDepth: image.bit_depth,
+    morePages: image.has_more_pages,
+    review: image.review,
     folderPath: image.folder_path ?? '',
     url: image.urls.file,
     width: image.width,

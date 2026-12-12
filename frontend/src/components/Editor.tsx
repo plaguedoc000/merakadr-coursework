@@ -3,7 +3,7 @@ import { AlertTriangle, Check, RotateCcw, ScanSearch } from 'lucide-react'
 import { toast } from 'sonner'
 import ImageStage, { MAX_ZOOM, type Line, type Norm } from '@/components/ImageStage'
 import Workspace, { AreaRow, REDO_ARROW, StageTitle, ToolRail, UNDO_ARROW } from '@/components/Workspace'
-import { api } from '@/lib/api'
+import { api, type RefineMode } from '@/lib/api'
 import { fmt } from '@/lib/format'
 import { isConvex, MARKER_MM, orderQuad, segmentQuad, selfIntersects, sides } from '@/lib/geometry'
 import {
@@ -16,7 +16,7 @@ import {
   SQUARE_PRESETS,
   type SquareUnit,
 } from '@/lib/markerSize'
-import { pointsSig, scaleOf, squareSizeMmOf, totalsOf } from '@/lib/measure'
+import { areaSig, pointsSig, scaleOf, squareSizeMmOf, totalsOf } from '@/lib/measure'
 import { newId, scaleFromServer } from '@/lib/photos'
 import type { Area, Photo, Pt, Segment, Tool, Warning } from '@/lib/types'
 import { useMobile } from '@/lib/useMobile'
@@ -45,6 +45,10 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [ruler, setRuler] = useState<Line | null>(null)
   const [busy, setBusy] = useState(false)
+  const [refinement, setRefinement] = useState<RefineMode>('new')
+  const [tolerance, setTolerance] = useState(25)
+  const [detectHoles, setDetectHoles] = useState(true)
+  const [holeTarget, setHoleTarget] = useState<string | null>(null)
   const busyRef = useRef(false)
   const mobile = useMobile()
 
@@ -135,10 +139,26 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
       toast.error('Нужно хотя бы 3 точки, чтобы получилась область')
       return
     }
+    if (holeTarget && photo.serverId) {
+      const area = photo.areas.find(a => a.id === holeTarget)
+      if (!area || busyRef.current) return
+      const holes = [...(area.holes ?? []), draft]
+      busyRef.current = true
+      setBusy(true)
+      api.validateArea(photo.serverId, area.points, holes).then(() => {
+        remember()
+        onChange(ph => ({ areas: ph.areas.map(a => a.id === area.id ? { ...a, holes, origin: 'corrected' } : a) }))
+        setDraft([])
+        setHoleTarget(null)
+        setSelectedId(area.id)
+      }).catch(e => toast.error(e.message)).finally(() => { busyRef.current = false; setBusy(false) })
+      return
+    }
     if (addAreas([draft])) setDraft([])
   }
 
   function cancelDraft() {
+    setHoleTarget(null)
     if (!draft.length) return
     remember()
     setDraft([])
@@ -149,18 +169,24 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
     setSelectedId(null)
   }
 
-  async function wand(p: Pt, add: boolean) {
+  async function wand(p: Pt, add: boolean, end?: Pt) {
     if (!photo.serverId || busyRef.current) return
-    const target = add ? selected : null
+    const mode = add ? 'add' : refinement
+    const target = mode === 'new' ? null : toDelete
+    if (mode !== 'new' && !target) return toast.error('Сначала выберите область')
     busyRef.current = true
     setBusy(true)
     try {
-      const res = await api.autocontour(photo.serverId, p, target ? [target.points] : undefined)
-      res.warnings.forEach((w) => toast.warning(w.message))
-      addAreas(
-        res.contours_px.map((c) => c.map(([x, y]) => ({ x, y }))),
-        target?.id,
-      )
+      const res = await api.refine(photo.serverId, p, mode, target, tolerance, detectHoles, end)
+      res.warnings.forEach(w => toast.warning(w.message))
+      const convert = (ring: [number, number][]) => ring.map(([x, y]) => ({ x, y }))
+      const added: Area[] = res.regions.map((r, i) => ({
+        id: !i && target ? target.id : newId('a'), points: convert(r.points), holes: r.holes.map(convert),
+        closed: true, origin: target ? 'corrected' : 'click',
+      }))
+      remember()
+      onChange(ph => ({ areas: [...ph.areas.filter(a => a.id !== target?.id), ...added] }))
+      setSelectedId(added[0].id)
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Не удалось найти контур. Обведите объект в «Области»')
     } finally {
@@ -178,7 +204,7 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
     try {
       const img = await api.detectMarker(photo.serverId, targetMm)
       const next = scaleFromServer(img)
-      if (!next.marker) {
+      if (!next.marker || !img.detection?.found) {
         toast.warning('Автопоиск не нашёл квадрат — поставьте 4 угла вручную или используйте «Отрезок»')
         return
       }
@@ -192,15 +218,18 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
       )
       onChange((ph) => ({
         ...next,
+        review: null,
         areas: ph.areas.map((a) => {
           if (!a.closed || !nextSig) return { ...a, server: null }
-          const pSig = pointsSig(a.points)
-          const m = measByPts.get(pSig)
+          const pSig = areaSig(a)
+          const m = measByPts.get(pointsSig(a.points))
           return m
             ? {
                 ...a,
+                intensity: m.intensity,
                 server: {
                   sig: `${nextSig}|${pSig}`,
+                  metrics: m,
                   areaMm2: m.area_mm2!,
                   perimeterMm: m.perimeter_mm ?? 0,
                   uncertaintyPct: m.uncertainty_pct ?? 0,
@@ -362,6 +391,8 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
   }
 
   function switchTool(next: Tool | null) {
+    setHoleTarget(null)
+    setRefinement('new')
     if (next !== 'area' && draft.length) {
       if (draft.length >= 3) closeDraft()
       else cancelDraft()
@@ -379,6 +410,7 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
 
   const keyHandler = useRef<(e: KeyboardEvent) => void>(() => {})
   keyHandler.current = (e: KeyboardEvent) => {
+    if (document.querySelector('dialog[open]') || e.defaultPrevented) return
     if ((e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]')) return
     const key = e.key.toLowerCase()
     if ((key === 'z' || key === 'я') && (e.metaKey || e.ctrlKey)) {
@@ -449,7 +481,7 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
   const isCustomSize = !SQUARE_PRESETS.includes(sqMm as (typeof SQUARE_PRESETS)[number])
   const otherDiffCount = otherSquareSizes.filter((mm) => mm !== targetSqMm).length
   const customSquareLabel =
-    tool !== 'marker' && photo.marker && !photo.segment && sqMm !== MARKER_MM ? formatSquareMm(sqMm) : null
+    tool !== 'marker' && !photo.server?.calibration?.reference && photo.marker && !photo.segment && sqMm !== MARKER_MM ? formatSquareMm(sqMm) : null
 
   const canUndo = history.length > 0 || draft.length > 0 || markerDraft.length > 0
   const canRedo = future.length > 0
@@ -467,7 +499,7 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
   } else if (tool === 'segment') {
     mobileHint = photo.segment ? 'Тяните концы отрезка' : 'Протяните линию по шкале'
   } else if (tool === 'auto') {
-    mobileHint = 'Нажмите внутри объекта'
+    mobileHint = 'Касание или рамка'
   } else if (tool === 'area') {
     mobileHint = draft.length ? `Точек: ${draft.length}` : 'Ставьте точки по краю'
   } else if (tool === 'ruler') {
@@ -725,7 +757,31 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
         </div>
       )}
 
+      {tool === 'auto' && (
+        <div className="lab-actions flex shrink-0 items-center gap-1 overflow-x-auto text-xs">
+          {([['new', 'Объект'], ['add', '+ Добавить'], ['subtract', '− Убрать']] as const).map(([v, text]) =>
+            <button key={v} disabled={v !== 'new' && !toDelete} aria-pressed={refinement === v}
+              onClick={() => setRefinement(v)}>{text}</button>)}
+          <label className="flex items-center gap-1 px-2">Допуск
+            <input aria-label="Допуск" type="range" min="1" max="90" value={tolerance}
+              className="w-16 accent-lab-blue" onChange={e => setTolerance(Number(e.target.value))} />{tolerance}
+          </label>
+          <label className="flex items-center gap-1"><input type="checkbox" checked={detectHoles} onChange={e => setDetectHoles(e.target.checked)} />Отверстия</label>
+          <span className="ml-auto hidden text-lab-text/70 xl:block">Щелчок или рамка</span>
+        </div>
+      )}
+      {tool === 'area' && (holeTarget || (toDelete && !draft.length)) && (
+        <div className="lab-actions flex shrink-0 items-center gap-2 text-xs">
+          {holeTarget ? <><span>Обведите отверстие внутри области</span><button onClick={cancelDraft}>Отмена</button></> :
+            <><button onClick={() => setHoleTarget(toDelete!.id)}>Вычесть отверстие</button>
+              {!!toDelete?.holes?.length && <button onClick={() => {
+                remember()
+                onChange(ph => ({ areas: ph.areas.map(a => a.id === toDelete.id ? { ...a, holes: a.holes?.slice(0, -1), origin: 'corrected' } : a) }))
+              }}>Убрать последнее отверстие</button>}</>}
+        </div>
+      )}
       <ImageStage
+        addMode={refinement !== 'new' || !!holeTarget}
         photo={photo}
         tool={tool}
         zoom={zoom}
@@ -746,7 +802,7 @@ export default function Editor({ photo, norm, picking, otherSquareSizes = [], on
         onDeletePoint={deletePoint}
         onDraftPoint={draftPoint}
         onCloseDraft={closeDraft}
-        onWand={(p, add) => wand(p, add)}
+        onWand={wand}
         onSelectArea={setSelectedId}
         onRuler={setRuler}
         onZoom={setZoom}

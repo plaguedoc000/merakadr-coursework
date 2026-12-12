@@ -13,17 +13,22 @@ import numpy as np
 from . import config
 from .detection import detect_marker, to_gray
 from .errors import AppError, bad_input, not_found
-from .geometry import apply_transform, build_calibration, build_segment_calibration, measure_polygon, shape_to_polygon
+from .geometry import apply_transform, build_calibration, build_segment_calibration, shape_to_polygon
 from .grid import find_grid
 from .imaging import encode
 from .plane import find_sheet
+from .references import find_reference
+from .morphometry import measure, validate_rings
+from .scientific import read_tiff, roi_stats
 from .standardize import annotate, draw_caption, draw_outlines, fmt_num, plan_output, warp
 from .storage import Store, new_id, now_iso, sanitize_filename
 
-VERSION = "1.0.0"
+VERSION = "2.1.0"
 
 METHOD_NOTE = (
-    "Масштаб определяется по квадратному эталону известной стороны или по отрезку известной длины "
+    "Сетка и печатная рамка задают плоскость, линейка, масштабная плашка и пресет задают постоянный масштаб. "
+    "Для площадей вычитаются отверстия с учётом вложенности. "
+    "Масштаб также определяется по квадратному эталону известной стороны или по отрезку известной длины "
     "(например, по шкале линейки; по отрезку — только масштаб, без учёта наклона камеры). "
     "По 4 углам эталона строится преобразование «пиксели -> мм на плоскости стола»: аффинное "
     "(масштаб, поворот, лёгкое растяжение) или, при заметном наклоне камеры, перспективное (гомография). "
@@ -49,7 +54,9 @@ def measurement_view(meta: dict, rec: dict) -> dict:
     view = {k: v for k, v in rec.items()}
     cal = meta.get("calibration")
     if cal:
-        view.update(measure_polygon(cal, poly))
+        view.update(measure(cal, poly, rec.get("holes", [])))
+        if rec.get("intensity"):
+            view["intensity"] = [dict(ch, int_den=ch["mean"] * view["area_mm2"]) for ch in rec["intensity"]]
         view["calibrated"] = True
     else:
         view.update({
@@ -90,6 +97,9 @@ def image_view(meta: dict, with_measurements: bool = True) -> dict:
         "height": meta["height"],
         "size_bytes": meta["size_bytes"],
         "format": meta["format"],
+        "bit_depth": meta.get("bit_depth", 8),
+        "has_more_pages": meta.get("has_more_pages", False),
+        "review": meta.get("review"),
         "rotated_by_exif": meta["rotated_by_exif"],
         "created_at": meta["created_at"],
         "group": meta.get("group"),
@@ -109,16 +119,30 @@ def image_view(meta: dict, with_measurements: bool = True) -> dict:
 # ---------------------------------------------------------------- эталон
 
 def run_detection(store: Store, image_id: str, polarity: str = "any", marker_size_mm: float | None = None,
-                  auto_calibrate: bool = True, perspective: str = "auto") -> dict:
+                  auto_calibrate: bool = True, perspective: str = "auto",
+                  reference: str = "square", pitch_mm: float | None = None) -> dict:
     meta = store.get(image_id)
     if polarity not in ("dark", "light", "color", "any"):
         raise bad_input("BAD_POLARITY", "polarity: допустимо 'dark', 'light', 'color' или 'any'")
     bgr = store.load_bgr(image_id)
+    if reference != "square":
+        cal = find_reference(to_gray(bgr), reference, pitch_mm)
+        if cal:
+            cal["updated_at"] = now_iso()
+            det = dict(found=True, reference=cal["reference"], candidates=[], best=None, warnings=[])
+            fields = {"calibration": cal, "review": None} if auto_calibrate else {}
+            store.clear_cache(image_id)
+            return store.update(image_id, detection=det, **fields)
+        if reference != "smart":
+            raise bad_input("REFERENCE_NOT_FOUND", "Шкала не распознана. Попробуйте указать отрезок вручную.")
     det = detect_marker(bgr, polarity=polarity)
     cal = None
+    if reference == "smart" and det["found"] and (det["best"]["confidence"] < .42 or det["best"]["side_px"] < 20):
+        det["warnings"].append({"code": "AMBIGUOUS", "message": "Слабый кандидат на квадрат. Укажите эталон вручную."})
+        auto_calibrate = False
     if auto_calibrate and det["found"]:
         previous = meta.get("calibration") or {}
-        previous_size = None if previous.get("kind") == "segment" else previous.get("marker_size_mm")
+        previous_size = None if previous.get("kind") == "segment" or previous.get("reference") else previous.get("marker_size_mm")
         size = marker_size_mm or previous_size or config.DEFAULT_MARKER_MM
         cal = _calibrate(meta, det["best"]["corners_px"], size, perspective, "auto",
                          det["best"]["sigma_px"], candidate_index=0, gray=to_gray(bgr))
@@ -127,6 +151,7 @@ def run_detection(store: Store, image_id: str, polarity: str = "any", marker_siz
         m["detection"] = det
         if cal is not None:
             m["calibration"] = cal
+            m.pop("review", None)
 
     meta, _ = store.modify(image_id, _apply)
     store.clear_cache(image_id)
@@ -180,7 +205,7 @@ def set_calibration(store: Store, image_id: str, corners=None, candidate_index: 
         # эталон по отрезку: новый, или тот же отрезок с другой длиной
         seg = segment if segment is not None else old["segment_px"]
         cal = _calibrate_segment(meta, seg, segment_mm or (old.get("segment_mm") if old_segment else None))
-        meta, _ = store.modify(image_id, lambda m: m.__setitem__("calibration", cal))
+        meta, _ = store.modify(image_id, lambda m: m.update(calibration=cal, review=None))
         store.clear_cache(image_id)
         return meta
     gray = to_gray(store.load_bgr(image_id))
@@ -199,35 +224,46 @@ def set_calibration(store: Store, image_id: str, corners=None, candidate_index: 
                          gray=gray)
     else:
         raise bad_input("NO_CORNERS", "Передайте corners (4 угла) или candidate_index")
-    meta, _ = store.modify(image_id, lambda m: m.__setitem__("calibration", cal))
+    meta, _ = store.modify(image_id, lambda m: m.update(calibration=cal, review=None))
     store.clear_cache(image_id)
     return meta
 
 
 def reset_calibration(store: Store, image_id: str) -> dict:
-    meta, _ = store.modify(image_id, lambda m: m.__setitem__("calibration", None))
+    meta, _ = store.modify(image_id, lambda m: m.update(calibration=None, review=None))
     store.clear_cache(image_id)
     return meta
 
 
 # ---------------------------------------------------------------- измерения
 
-def _make_record(shape: str, points, ellipse, label: str | None) -> dict:
+def _make_record(shape: str, points, ellipse, label: str | None, holes=None, origin="manual") -> dict:
     poly, spec = shape_to_polygon(shape, points, ellipse)
     rec = {"id": new_id(), "label": (label or "").strip() or None, "created_at": now_iso()}
-    rec.update(spec)
+    rec.update(spec, holes=validate_rings(poly, holes), origin=origin)
+    rec["manual"] = origin in ("manual", "corrected")
     return rec
 
 
+def _statistics(store, meta, rec, poly):
+    if meta["format"] == "TIFF":
+        raw, _ = read_tiff(store.original_path(meta["id"]))
+        rec["intensity"] = roi_stats(raw, [poly, *map(np.asarray, rec["holes"])])
+
+
 def add_measurement(store: Store, image_id: str, shape: str, points=None, ellipse=None,
-                    label: str | None = None, save: bool = True) -> dict:
-    rec = _make_record(shape, points, ellipse, label)
+                    label: str | None = None, save: bool = True, holes=None, origin="manual") -> dict:
+    rec = _make_record(shape, points, ellipse, label, holes, origin)
     poly, _ = shape_to_polygon(rec["shape"], rec.get("points"), rec.get("ellipse"))
+    meta = store.get(image_id)
+    _check_inside(meta, poly, "points")
+    _statistics(store, meta, rec, poly)
     if save:
         def _append(m: dict) -> dict:
             _check_inside(m, poly, "points")
             v = public(measurement_view(m, rec))
             m.setdefault("measurements", []).append(rec)
+            m.pop("review", None)
             return v
 
         _, view = store.modify(image_id, _append)
@@ -250,14 +286,17 @@ def update_measurement(store: Store, image_id: str, mid: str, **changes) -> dict
         else:
             raise not_found("Измерение", mid)
         r = recs[i]
-        if any(changes.get(k) is not None for k in ("shape", "points", "ellipse")):
+        if any(changes.get(k) is not None for k in ("shape", "points", "ellipse", "holes")):
             shape = changes.get("shape") or r["shape"]
             new = _make_record(shape, changes.get("points") if changes.get("points") is not None else r.get("points"),
                                changes.get("ellipse") if changes.get("ellipse") is not None else r.get("ellipse"),
-                               r.get("label"))
+                               r.get("label"), changes.get("holes") if changes.get("holes") is not None else r.get("holes"),
+                               "corrected")
             new["id"], new["created_at"] = r["id"], r["created_at"]
             poly, _ = shape_to_polygon(new["shape"], new.get("points"), new.get("ellipse"))
             _check_inside(m, poly, "points")
+            _statistics(store, m, new, poly)
+            m.pop("review", None)
             r = new
         if "label" in changes and changes["label"] is not None:
             r["label"] = changes["label"].strip() or None
@@ -273,6 +312,7 @@ def update_measurement(store: Store, image_id: str, mid: str, **changes) -> dict
 def delete_measurement(store: Store, image_id: str, mid: str) -> None:
     def _delete(m: dict) -> None:
         before = len(m.get("measurements", []))
+        m.pop("review", None)
         m["measurements"] = [r for r in m.get("measurements", []) if r["id"] != mid]
         if len(m["measurements"]) == before:
             raise not_found("Измерение", mid)
@@ -296,7 +336,7 @@ def standardized_image(store: Store, image_id: str, px_per_mm: float | None, mod
     meta = store.get(image_id)
     cal = _require_cal(meta)
     target = float(px_per_mm) if px_per_mm else cal["px_per_mm"]
-    key_src = json.dumps([round(target, 5), mode, grid, annotate_flag, fmt, cal.get("updated_at"),
+    key_src = json.dumps([VERSION, round(target, 5), mode, grid, annotate_flag, fmt, cal.get("updated_at"),
                           [(r["id"], r.get("updated_at"), r.get("label")) for r in meta.get("measurements", [])]])
     key = hashlib.md5(key_src.encode()).hexdigest()[:16]
     path = store.cache_dir(image_id) / f"std_{key}.{fmt}"
@@ -316,7 +356,7 @@ def standardized_image(store: Store, image_id: str, px_per_mm: float | None, mod
 
 def _select(store: Store, image_ids: list[str] | None, group: str | None,
             owner_id: str | None = None, public_only: bool = False) -> list[dict]:
-    if image_ids:
+    if image_ids is not None:
         return [store.get(i) for i in image_ids]
     if group:
         items = store.list(group, owner_id=owner_id, public_only=public_only)
@@ -365,6 +405,7 @@ def compare(store: Store, image_ids: list[str] | None = None, group: str | None 
             meas.append({
                 "id": r["id"], "label": r.get("label"),
                 "area_mm2": v["area_mm2"], "area_cm2": v["area_cm2"], "uncertainty_pct": v["uncertainty_pct"],
+                "holes_out": [apply_transform(M, np.array(h)).round(2).tolist() for h in r.get("holes", [])],
                 "points_out": apply_transform(M, v["_polygon_px"]).round(2).tolist() if r["shape"] == "polygon"
                 else apply_transform(M, v["_polygon_px"][::8]).round(2).tolist(),
             })
@@ -403,6 +444,19 @@ CSV_COLUMNS = [
 ]
 
 
+EXTRA_COLUMNS = [
+    ("label", "Область"), ("gross_area_mm2", "Полная площадь, мм²"),
+    ("holes_area_mm2", "Отверстия, мм²"), ("holes_pct", "Отверстия, %"), ("holes_count", "Число отверстий"),
+    ("feret_max_mm", "Макс. Ферет, мм"), ("feret_min_mm", "Мин. Ферет, мм"), ("feret_angle_deg", "Угол Ферета, °"),
+    ("bbox_width_mm", "Габарит X, мм"), ("bbox_height_mm", "Габарит Y, мм"),
+    ("ellipse_major_mm", "Большая ось, мм"), ("ellipse_minor_mm", "Малая ось, мм"),
+    ("ellipse_angle_deg", "Угол эллипса, °"), ("aspect_ratio", "Отношение осей"),
+    ("circularity", "Циркулярность"), ("roundness", "Округлость"), ("solidity", "Солидность"),
+    ("calibration", "Эталон"), ("origin", "Способ выделения"), ("review", "Проверка"),
+    ("reason", "Причина отклонения"), ("warnings", "Замечания"),
+]
+
+
 def _local_date(iso: str, tz_minutes: int | None) -> str:
     """ISO-время сервера -> «16.10.2026 21:24» в часовом поясе пользователя (смещение от UTC в минутах)."""
     try:
@@ -423,6 +477,10 @@ def export_rows(store: Store, image_ids: list[str] | None = None, group: str | N
             v = measurement_view(m, r)
             warns = (cal or {}).get("warnings", []) + v.get("warnings", [])
             rows.append({
+                **{key: v.get(key) for key, _ in EXTRA_COLUMNS},
+                "intensity": v.get("intensity", []),
+                "review": (m.get("review") or {}).get("status", ""),
+                "reason": (m.get("review") or {}).get("reason", ""),
                 "image_filename": m["filename"],
                 "folder_path": m.get("folder_path", ""),
                 "image_id": m["id"],
@@ -437,7 +495,7 @@ def export_rows(store: Store, image_ids: list[str] | None = None, group: str | N
                 "method": {"scale": "масштаб", "perspective": "перспектива"}.get(v.get("method"), "") if cal else "",
                 "px_per_mm": cal["px_per_mm"] if cal else None,
                 "marker_size_mm": (cal.get("segment_mm") or cal["marker_size_mm"]) if cal else None,
-                "calibration": ("по отрезку" if cal.get("kind") == "segment"
+                "calibration": (cal or {}).get("reference") or ("по отрезку" if cal.get("kind") == "segment"
                                 else {"auto": "авто", "manual": "вручную"}.get(cal["method"], "")) if cal else "нет",
                 "warnings": "; ".join(w["message"] for w in warns),
                 "measured_at": r.get("updated_at") or r["created_at"],
@@ -445,10 +503,15 @@ def export_rows(store: Store, image_ids: list[str] | None = None, group: str | N
     return rows
 
 
-def to_csv(rows: list[dict], sep: str = ";", decimal: str = ",", tz_minutes: int | None = None) -> bytes:
+def to_csv(rows: list[dict], sep: str = ";", decimal: str = ",", tz_minutes: int | None = None, extended: bool = False) -> bytes:
     buf = io.StringIO()
     wr = csv.writer(buf, delimiter=sep, lineterminator="\r\n")
-    wr.writerow([title for _, title in CSV_COLUMNS])
+    columns = CSV_COLUMNS + EXTRA_COLUMNS if extended else CSV_COLUMNS
+    stats = (("count", "Пиксели"), ("mean", "Среднее"), ("std", "σ"), ("min", "Мин."),
+             ("max", "Макс."), ("median", "Медиана"), ("raw_int_den", "RawIntDen"), ("int_den", "IntDen, ед.·мм²"))
+    channels = {c["channel"] for row in rows for c in row.get("intensity", [])} if extended else set()
+    additional = [(ch, key, f"{ch} · {label}") for ch in "YRGBA" if ch in channels for key, label in stats]
+    wr.writerow([title for _, title in columns] + [title for _, _, title in additional])
 
     def fmt(v, key):
         if v is None:
@@ -457,7 +520,7 @@ def to_csv(rows: list[dict], sep: str = ";", decimal: str = ",", tz_minutes: int
             return _local_date(v, tz_minutes)
         if isinstance(v, float):
             digits = {"area_mm2": 1, "area_cm2": 3, "perimeter_mm": 1, "uncertainty_pct": 1, "px_per_mm": 4, "marker_size_mm": 2}.get(key, 3)
-            s = f"{v:.{digits}f}"
+            s = f"{v:.12g}" if extended or 0 < abs(v) < 10**-digits else f"{v:.{digits}f}"
             return s.replace(".", decimal) if decimal != "." else s
         s = str(v)
         # Защита от инъекции формул при открытии CSV в Excel
@@ -466,7 +529,9 @@ def to_csv(rows: list[dict], sep: str = ";", decimal: str = ",", tz_minutes: int
         return s
 
     for row in rows:
-        wr.writerow([fmt(row[k], k) for k, _ in CSV_COLUMNS])
+        by_channel = {c["channel"]: c for c in row.get("intensity", [])}
+        wr.writerow([fmt(row[k], k) for k, _ in columns] +
+                    [fmt(by_channel.get(ch, {}).get(k), k) for ch, k, _ in additional])
     return ("﻿" + buf.getvalue()).encode("utf-8")
 
 
@@ -509,7 +574,7 @@ def export_files(store: Store, image_ids: list[str] | None = None, group: str | 
             m["filename"],
             f"Площадь: {fmt_num(sum(areas), 1)} мм²" if areas else "Площадь: —",
             _local_date(_photo_date(m), tz_minutes),
-        ])
+        ], target)
         stem = _safe_zip_stem(m["filename"])
         name, n = f"{stem}.jpg", 2
         while name in used:
@@ -539,7 +604,7 @@ def export_zip(store: Store, image_ids: list[str] | None = None, group: str | No
     }
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("measurements.csv", to_csv(rows))
+        z.writestr("measurements.csv", to_csv(rows, extended=True))
         z.writestr("report.json", json.dumps(report, ensure_ascii=False, indent=1))
         if calibrated:
             cmp = compare(store, [m["id"] for m in calibrated], px_per_mm=px_per_mm, mode=mode)

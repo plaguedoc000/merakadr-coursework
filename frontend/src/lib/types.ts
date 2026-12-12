@@ -1,3 +1,4 @@
+import type { ApiCalibration, ApiMeasurement, Review } from './api'
 export type Pt = { x: number; y: number }
 
 // Углы эталона по часовой стрелке, начиная с левого верхнего
@@ -10,13 +11,17 @@ export type Warning = { code: string; message: string }
 
 // Что посчитал бэкенд. sig — для каких углов эталона (и точек области) посчитано:
 // если с тех пор что-то подвинули, число устарело и до ответа сервера показываем расчёт в браузере
-export type ServerScale = { sig: string; pxPerMm: number; uncertaintyPct: number; warnings: Warning[] }
-export type ServerArea = { sig: string; areaMm2: number; perimeterMm: number; uncertaintyPct: number; warnings: Warning[] }
+export type ServerScale = { calibration?: ApiCalibration; sig: string; pxPerMm: number; uncertaintyPct: number; warnings: Warning[] }
+export type ServerArea = { metrics?: ApiMeasurement; sig: string; areaMm2: number; perimeterMm: number; uncertaintyPct: number; warnings: Warning[] }
 
-export type Area = { id: string; points: Pt[]; closed: boolean; server?: ServerArea | null }
+export type Area = { holes?: Pt[][]; origin?: ApiMeasurement['origin']; intensity?: ApiMeasurement['intensity']; id: string; points: Pt[]; closed: boolean; server?: ServerArea | null }
 
 export type Photo = {
   id: string
+  format?: string
+  bitDepth?: number
+  morePages?: boolean
+  review?: Review | null
   serverId: string | null // id фото на бэкенде, пока фото загружается — null
   name: string
   folderPath: string // пустая строка — корень библиотеки

@@ -200,12 +200,15 @@ class Store:
             raise AppError("FOLDER_WITHOUT_GROUP", "Для папки нужна группа библиотеки", 422)
         if len(data) == 0:
             raise AppError("EMPTY_FILE", f"Файл «{filename}» пустой", 422)
-        if len(data) > config.MAX_UPLOAD_MB * 1024 * 1024:
-            raise AppError("FILE_TOO_LARGE", f"Файл «{filename}» больше {config.MAX_UPLOAD_MB:.0f} МБ", 413)
+        limit = config.upload_limit(filename)
+        if len(data) > limit * 1024 * 1024:
+            raise AppError("FILE_TOO_LARGE", f"Файл «{filename}» больше {limit:.0f} МБ", 413)
         ext = Path(filename).suffix.lower()
         if ext and ext not in config.ALLOWED_EXTENSIONS:
             raise AppError("BAD_FILE_TYPE", f"Файл «{filename}»: формат {ext} не поддерживается", 415)
         bgr, info = decode_upload(data)
+        if ext in (".tif", ".tiff") and info["format"] != "TIFF":
+            raise AppError("BAD_TIFF", "Файл с расширением TIFF содержит другой формат", 415)
         h, w = bgr.shape[:2]
         image_id = new_id()
         d = self._dir(image_id)
@@ -223,7 +226,7 @@ class Store:
                 "width": w,
                 "height": h,
                 "size_bytes": len(data),
-                "format": info["format"],
+                **info,
                 "rotated_by_exif": info["rotated_by_exif"],
                 "focal35_mm": info.get("focal35_mm"),
                 "created_at": now_iso(),
@@ -249,7 +252,8 @@ class Store:
     def _remember(self, image_id: str, bgr: np.ndarray) -> None:
         self._cache[image_id] = bgr
         self._cache.move_to_end(image_id)
-        while len(self._cache) > config.CACHE_IMAGES:
+        while (len(self._cache) > config.CACHE_IMAGES or
+               sum(image.nbytes for image in self._cache.values()) > config.CACHE_MB * 1024**2):
             self._cache.popitem(last=False)
 
     def get(self, image_id: str) -> dict:
@@ -317,7 +321,11 @@ class Store:
                 self._cache.move_to_end(image_id)
                 return self._cache[image_id]
             m = self.get(image_id)
-        bgr = cv2.imread(str(self._dir(image_id) / m["work_file"]), cv2.IMREAD_COLOR)
+        # Декодируем JPEG из тех же байтов, что и при загрузке, в том числе после перезапуска.
+        if m["format"] == "JPEG":
+            bgr, _ = decode_upload(self.original_path(image_id).read_bytes())
+        else:
+            bgr = cv2.imread(str(self.work_path(image_id)), cv2.IMREAD_COLOR)
         if bgr is None:
             raise AppError("FILE_MISSING", "Файл фото повреждён или удалён", 500)
         with self._lock:

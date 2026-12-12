@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { toast } from 'sonner'
 import { api, type ApiImage, type ApiMeasurement } from './api'
-import { calibrationSig, markerMmOf, pointsSig } from './measure'
+import { calibrationSig, markerMmOf, pointsSig, areaSig } from './measure'
 import { scaleFromServer, type AreaLink } from './photos'
 import type { Area, Photo } from './types'
 
@@ -17,6 +17,7 @@ const fromMeasurement = (markerSig: string, sig: string, m: ApiMeasurement): Are
     ? null
     : {
         sig: `${markerSig}|${sig}`,
+        metrics: m,
         areaMm2: m.area_mm2,
         perimeterMm: m.perimeter_mm ?? 0,
         uncertaintyPct: m.uncertainty_pct ?? 0,
@@ -31,7 +32,7 @@ function photoPayloadSig(photo: Photo): string {
   const cal = calibrationSig(photo) ?? 'none'
   const areas = photo.areas
     .filter((a) => a.closed)
-    .map((a) => `${a.id}:${pointsSig(a.points)}`)
+    .map((a) => `${a.id}:${areaSig(a)}`)
     .join('|')
   return `${cal}##${areas}`
 }
@@ -75,13 +76,14 @@ export function useServerSync(photos: Photo[], updatePhoto: (id: string, patch: 
       state.cornersSig = markerSig ? sentCornersSig : null
       const byServerId = new Map(image.measurements.map((m) => [m.id, m]))
       updatePhoto(photoId, (p) => ({
+        review: null,
         markerSource: scale.markerSource,
         server: scale.server && { ...scale.server, sig: sentSig ?? scale.server.sig },
         areas: p.areas.map((a) => {
           if (!markerSig) return { ...a, server: null }
           const entry = state.areas.get(a.id)
           const m = entry && byServerId.get(entry.serverId)
-          return m ? { ...a, server: fromMeasurement(markerSig, entry.sig, m) } : a
+          return m ? { ...a, intensity: m.intensity, server: fromMeasurement(markerSig, entry.sig, m) } : a
         }),
       }))
     },
@@ -132,26 +134,28 @@ export function useServerSync(photos: Photo[], updatePhoto: (id: string, patch: 
       const closed = photo.areas.filter((a) => a.closed)
       for (const [areaId, entry] of [...state.areas]) {
         if (closed.some((a) => a.id === areaId)) continue
-        await api.deleteArea(id, entry.serverId).catch(() => {})
+        await api.deleteArea(id, entry.serverId)
         state.areas.delete(areaId)
+        updatePhoto(photoId, { review: null })
       }
 
       // 3. новые и изменённые области: ошибка в одной области не должна мешать сохранить остальные
       let firstError: unknown = null
       for (const area of closed) {
-        const sig = pointsSig(area.points)
+        const sig = areaSig(area)
         const entry = state.areas.get(area.id)
         if (entry?.sig === sig) continue
         const label = `Область ${photo.areas.indexOf(area) + 1}`
         try {
-          const m = entry ? await api.updateArea(id, entry.serverId, area.points) : await api.addArea(id, area.points, label)
+          const m = entry ? await api.updateArea(id, entry.serverId, area) : await api.addArea(id, area, label)
           state.areas.set(area.id, { serverId: m.id, sig })
           const markerSig = state.marker
-          if (markerSig) {
-            updatePhoto(photoId, (p) => ({
-              areas: p.areas.map((a) => (a.id === area.id ? { ...a, server: fromMeasurement(markerSig, sig, m) } : a)),
-            }))
-          }
+          updatePhoto(photoId, (p) => ({
+            review: null,
+            areas: p.areas.map((a) => (a.id === area.id ? {
+              ...a, origin: m.origin, intensity: m.intensity, server: markerSig ? fromMeasurement(markerSig, sig, m) : null,
+            } : a)),
+          }))
         } catch (e) {
           firstError ??= e
         }
@@ -166,7 +170,7 @@ export function useServerSync(photos: Photo[], updatePhoto: (id: string, patch: 
     if (!photo.serverId || !state || photo.status !== 'ready') return false
     if (calibrationSig(photo) !== state.marker) return true
     const closed = photo.areas.filter((a) => a.closed)
-    if (closed.some((a) => state.areas.get(a.id)?.sig !== pointsSig(a.points))) return true
+    if (closed.some((a) => state.areas.get(a.id)?.sig !== areaSig(a))) return true
     return [...state.areas.keys()].some((id) => !closed.some((a) => a.id === id))
   }, [])
 
@@ -202,6 +206,7 @@ export function useServerSync(photos: Photo[], updatePhoto: (id: string, patch: 
       }
     }
     await Promise.all(queues.current.values())
+    if (photosRef.current.some(needsSync)) throw new Error('Сохранены не все изменения. Проверьте контуры и масштаб.')
   }, [needsSync, reconcile, run])
 
   const forget = useCallback((photoId: string) => {

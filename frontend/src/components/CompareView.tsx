@@ -2,8 +2,8 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, FileSpreadsheet, Images } from 'lucide-react'
 import Workspace, { StageFrame, StageTitle } from '@/components/Workspace'
 import { roundedAreaChange } from '@/lib/areaComparison'
-import { fmt } from '@/lib/format'
-import { scaleOf, totalsOf } from '@/lib/measure'
+import { fmt, pickScaleBar } from '@/lib/format'
+import { outline, scaleOf, totalsOf } from '@/lib/measure'
 import type { Photo } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
@@ -39,22 +39,6 @@ function curve(x: number) {
 
 type Size = { w: number; h: number }
 type Box = { x: number; y: number; w: number; h: number }
-
-const BAR_STEPS: [number, string][] = [
-  [10, '1 см'],
-  [50, '5 см'],
-  [100, '10 см'],
-  [500, '50 см'],
-  [1000, '1 м'],
-]
-
-function pickScaleBar(pxPerMm: number): { mm: number; label: string; px: number } {
-  for (const [mm, label] of BAR_STEPS) {
-    if (mm * pxPerMm >= 18) return { mm, label, px: mm * pxPerMm }
-  }
-  const [mm, label] = BAR_STEPS[BAR_STEPS.length - 1]
-  return { mm, label, px: mm * pxPerMm }
-}
 
 const layoutBox = (el: HTMLElement): Box => ({ x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight })
 const sameBox = (a: Box, b: Box) => a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h
@@ -305,16 +289,17 @@ export default function CompareView({ photos, canCompare, onMove, onSaveCsv, onS
                           {c.p.areas
                             .filter((a) => a.closed)
                             .map((a) => (
-                              <polygon
+                              <path
                                 key={a.id}
-                                points={a.points.map((q) => `${q.x},${q.y}`).join(' ')}
+                                fillRule="evenodd"
+                                d={outline(a)}
                                 fill="rgba(224,30,60,.22)"
                                 stroke="#E01E3C"
                                 strokeWidth={c.stroke}
                                 strokeLinejoin="round"
                               />
                             ))}
-                          {c.p.segment ? (
+                          {!["grid","frame","preset"].includes(c.p.server?.calibration?.reference ?? "") && (c.p.segment ? (
                             <line
                               x1={c.p.segment.a.x}
                               y1={c.p.segment.a.y}
@@ -332,7 +317,7 @@ export default function CompareView({ photos, canCompare, onMove, onSaveCsv, onS
                                 strokeWidth={c.stroke}
                               />
                             )
-                          )}
+                          ))}
                         </svg>
                       </div>
 

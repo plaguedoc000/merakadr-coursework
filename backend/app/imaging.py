@@ -9,6 +9,7 @@ from PIL import Image, ImageOps
 
 from . import config
 from .errors import AppError
+from .scientific import display_bgr, read_tiff
 
 Image.MAX_IMAGE_PIXELS = config.MAX_IMAGE_PIXELS
 
@@ -38,8 +39,13 @@ def _to_uint8_rgb(im: Image.Image) -> np.ndarray:
 
 def decode_upload(data: bytes) -> tuple[np.ndarray, dict]:
     """bytes -> (BGR uint8 с учётом EXIF-поворота, сведения)."""
+    if data[:4] in (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"):
+        raw, info = read_tiff(data)
+        return display_bgr(raw, info), info
     try:
         im = Image.open(io.BytesIO(data))
+        if im.width * im.height > config.MAX_IMAGE_PIXELS:
+            raise Image.DecompressionBombError
         fmt = (im.format or "").upper()
         exif_orientation = None
         focal35 = None

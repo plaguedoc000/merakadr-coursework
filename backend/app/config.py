@@ -62,10 +62,11 @@ DETECT_MAX_SIDE = _env_int("ONESCALE_DETECT_MAX_SIDE", 1600)
 DETECT_MAX_CANDIDATES = _env_int("ONESCALE_DETECT_MAX_CANDIDATES", 5)
 
 # Ограничения на загрузку
-MAX_UPLOAD_MB = _env_float("ONESCALE_MAX_UPLOAD_MB", 1.0)  # сайт сам сжимает фото до 1 МБ (frontend/src/lib/compress.ts)
+MAX_UPLOAD_MB = _env_float("ONESCALE_MAX_UPLOAD_MB", 1.0)  # сайт сжимает фото, кроме TIFF, до 1 МБ (frontend/src/lib/compress.ts)
 MAX_IMAGE_PIXELS = _env_int("ONESCALE_MAX_IMAGE_PIXELS", 120_000_000)
 
 # Сколько фото держать в памяти для быстрой работы (на маленьком сервере — меньше)
+CACHE_MB = max(1, _env_int("ONESCALE_CACHE_MB", 256))
 CACHE_IMAGES = max(1, _env_int("ONESCALE_CACHE_IMAGES", 6))
 
 # Приведение к масштабу: ограничение размера выходной картинки
@@ -77,3 +78,13 @@ FLIDA_USERINFO_URL = "https://id.flida.ru/api/oidc/userinfo"
 SESSION_DAYS = _env_int("ONESCALE_SESSION_DAYS", 30)
 
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp", ".heic", ".heif"}
+
+MAX_TIFF_MB = _env_float("ONESCALE_MAX_TIFF_MB", 128)
+MAX_TIFF_DECODED_MB = _env_float("ONESCALE_MAX_TIFF_DECODED_MB", 256)
+
+
+def upload_limit(filename: str) -> float:
+    return MAX_TIFF_MB if Path(filename).suffix.lower() in (".tif", ".tiff") else MAX_UPLOAD_MB
+
+
+OFFLINE = os.environ.get("ONESCALE_OFFLINE") == "1"

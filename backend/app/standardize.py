@@ -109,6 +109,8 @@ def _reference(M: np.ndarray, cal: dict) -> tuple[np.ndarray, bool]:
 
 
 def _fmt_size_mm(x: float) -> str:
+    if 0 < x < .01:
+        return fmt_num(x, 2)
     r = round(float(x), 2)
     if abs(r - round(r)) < 1e-9:
         return f"{int(round(r)):,}".replace(",", " ")
@@ -124,6 +126,8 @@ def _reference_label(cal: dict) -> str:
 
 
 def fmt_num(x: float, digits: int = 1) -> str:
+    if 0 < abs(x) < 10**-digits:
+        return f"{x:.4g}".replace(".", ",")
     return f"{x:,.{digits}f}".replace(",", " ").replace(".", ",")
 
 
@@ -148,7 +152,8 @@ def annotate(img: np.ndarray, M: np.ndarray, cal: dict, target_ppmm: float, meas
         return out
     lw = max(2, int(round(min(w, h) / 400)))
     ref, closed = _reference(M, cal)
-    cv2.polylines(out, [np.round(ref).astype(np.int32).reshape(-1, 1, 2)], closed, (0, 220, 255), lw, cv2.LINE_AA)
+    if cal.get("reference") not in ("grid", "frame", "preset"):
+        cv2.polylines(out, [np.round(ref).astype(np.int32).reshape(-1, 1, 2)], closed, (0, 220, 255), lw, cv2.LINE_AA)
     labels = []
     for i, m in enumerate(measurements, 1):
         poly = m.get("_polygon_px")
@@ -156,10 +161,14 @@ def annotate(img: np.ndarray, M: np.ndarray, cal: dict, target_ppmm: float, meas
             continue
         q = apply_transform(M, np.asarray(poly))
         cv2.polylines(out, [np.round(q).astype(np.int32).reshape(-1, 1, 2)], True, (60, 220, 60), lw, cv2.LINE_AA)
+        for ring in m.get("holes", []):
+            q_hole = apply_transform(M, np.asarray(ring))
+            cv2.polylines(out, [np.round(q_hole).astype(np.int32).reshape(-1, 1, 2)], True, (60, 220, 60), lw, cv2.LINE_AA)
         if m.get("area_mm2") is not None:
             text = f"{m.get('label') or '#' + str(i)}: {fmt_num(m['area_mm2'] / 100, 2)} см²"
             labels.append((q.mean(axis=0), text))
-    labels.append((ref.mean(axis=0) + [0, step * 1.2 if step > 0 else 20], _reference_label(cal)))
+    if cal.get("reference") not in ("grid", "frame", "preset"):
+        labels.append((ref.mean(axis=0) + [0, min(h/4, step * 1.2)], _reference_label(cal)))
     size = max(14, int(round(min(w, h) / 45)))
     font = _font(size)
     if font is None:
@@ -197,12 +206,26 @@ def draw_outlines(img: np.ndarray, M: np.ndarray, cal: dict, measurements: list[
         if poly is not None:
             q = apply_transform(M, np.asarray(poly))
             cv2.polylines(out, [np.round(q).astype(np.int32).reshape(-1, 1, 2)], True, AREA_BGR, lw, cv2.LINE_AA)
+            for ring in m.get("holes", []):
+                q_hole = apply_transform(M, np.asarray(ring))
+                cv2.polylines(out, [np.round(q_hole).astype(np.int32).reshape(-1, 1, 2)], True, AREA_BGR, lw, cv2.LINE_AA)
     ref, closed = _reference(M, cal)
-    cv2.polylines(out, [np.round(ref).astype(np.int32).reshape(-1, 1, 2)], closed, MARKER_BGR, lw, cv2.LINE_AA)
+    if cal.get("reference") not in ("grid", "frame", "preset"):
+        cv2.polylines(out, [np.round(ref).astype(np.int32).reshape(-1, 1, 2)], closed, MARKER_BGR, lw, cv2.LINE_AA)
     return out
 
 
-def draw_caption(img: np.ndarray, lines: list[str]) -> np.ndarray:
+def scale_bar_length(px_per_mm: float, max_px: float) -> tuple[int, str]:
+    span = max_px / px_per_mm
+    base = 10.0 ** math.floor(math.log10(span))
+    mm = (5 if span >= 5 * base else 2 if span >= 2 * base else 1) * base
+    for factor, unit in [(1000, "м"), (10, "см"), (1, "мм"), (.001, "мкм"), (1e-6, "нм")]:
+        if mm >= factor:
+            break
+    return round(mm * px_per_mm), f"{mm / factor:.4g} {unit}".replace(".", ",")
+
+
+def draw_caption(img: np.ndarray, lines: list[str], px_per_mm: float | None = None) -> np.ndarray:
     """Подписи столбиком слева на тёмной полосе под фото: так они не закрывают ни эталон, ни образец.
     Фото не масштабируется — полоса просто добавляется снизу, пикселей на мм остаётся столько же."""
     h, w = img.shape[:2]
@@ -210,10 +233,22 @@ def draw_caption(img: np.ndarray, lines: list[str]) -> np.ndarray:
     pad = max(8, int(size * 0.6))
     step = int(size * 1.35)
     strip_h = 2 * pad + step * (len(lines) - 1) + int(size * 1.15)
+    if px_per_mm and w >= 160:
+        bar, label = scale_bar_length(px_per_mm, min(.28*w, 8*size))
+        strip_h += step
+    else:
+        bar = 0
     out = np.empty((h + strip_h, w, 3), np.uint8)
     out[:h] = img
     out[h:] = (15, 5, 4)  # фон «Лаборатории» #04050F
     font = _font(size)
+    if bar:
+        y = h + pad + len(lines)*step + size//2
+        out[y:y+max(2, size//5), pad:pad+bar] = 255
+        if font is None:
+            ascii_label = label.replace("мкм", "um").replace("нм", "nm").replace("см", "cm").replace("м", "m")
+            cv2.putText(out, ascii_label, (2*pad+bar, y+size//2), cv2.FONT_HERSHEY_SIMPLEX, size/30,
+                        (255,255,255), 1, cv2.LINE_AA)
     if font is None:  # нет шрифта с кириллицей — латиница средствами OpenCV
         for i, text in enumerate(lines):
             ascii_text = text.encode("ascii", "replace").decode()
@@ -222,6 +257,8 @@ def draw_caption(img: np.ndarray, lines: list[str]) -> np.ndarray:
         return out
     pil = Image.fromarray(cv2.cvtColor(out, cv2.COLOR_BGR2RGB))
     draw = ImageDraw.Draw(pil)
+    if bar:
+        draw.text((2*pad+bar, h+pad+len(lines)*step), label, font=font, fill=(255,255,255))
     for i, text in enumerate(lines):
         draw.text((pad, h + pad + i * step), text, font=font, fill=(255, 255, 255))
     return cv2.cvtColor(np.asarray(pil), cv2.COLOR_RGB2BGR)

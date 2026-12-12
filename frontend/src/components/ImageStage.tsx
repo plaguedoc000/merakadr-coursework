@@ -1,7 +1,8 @@
+import { outline } from '@/lib/measure'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 import { Scan, StageFrame } from '@/components/Workspace'
-import { fmt } from '@/lib/format'
+import { fmt, displayUnit, units } from '@/lib/format'
 import { clamp, isConvex, MARKER_MM, perimeterMm, sides } from '@/lib/geometry'
 import { cn } from '@/lib/utils'
 import type { Photo, Pt, Quad, Segment, Tool } from '@/lib/types'
@@ -11,7 +12,7 @@ type Drag =
   | { kind: 'corner'; index: number }
   | { kind: 'marker'; start: Pt; orig: Quad }
   | { kind: 'point'; areaId: string; index: number; orig: Pt[]; prevIdx?: number; nextIdx?: number }
-  | { kind: 'tap'; x: number; y: number; shift: boolean; touch: boolean }
+  | { kind: 'tap'; start?: Pt; x: number; y: number; shift: boolean; touch: boolean }
   | { kind: 'ruler'; a: Pt }
   | { kind: 'segment'; end: 'a' | 'b' }
 
@@ -44,7 +45,7 @@ type Props = {
   onDeletePoint?: (areaId: string, index: number) => void
   onDraftPoint: (p: Pt) => void
   onCloseDraft: () => void
-  onWand: (p: Pt, add: boolean) => void
+  onWand: (p: Pt, add: boolean, end?: Pt) => void
   onSelectArea: (id: string | null) => void
   onRuler: (line: Line | null) => void
   onZoom: (zoom: number) => void
@@ -150,7 +151,11 @@ export default function ImageStage({
   overlay,
 }: Props) {
   const { width: W, height: H, marker, segment } = photo
-  const markerMm = segment ? MARKER_MM : (photo.markerSizeMm ?? MARKER_MM)
+  const refType = photo.server?.calibration?.reference
+  const showSquare = tool === 'marker' || (refType !== 'grid' && refType !== 'frame')
+  const showSegment = tool === 'segment' || refType !== 'preset'
+  const [boxStart, setBoxStart] = useState<Pt | null>(null)
+  const markerMm = segment ? Math.min(segment.mm, MARKER_MM) : (photo.markerSizeMm ?? MARKER_MM)
   const frameRef = useRef<HTMLDivElement>(null)
   const svgRef = useRef<SVGSVGElement>(null)
   const drag = useRef<Drag | null>(null)
@@ -358,7 +363,8 @@ export default function ImageStage({
       onRuler({ a: p, b: p })
       start(e, { kind: 'ruler', a: p })
     } else {
-      start(e, { kind: 'tap', x: e.clientX, y: e.clientY, shift: e.shiftKey, touch: mobile && e.pointerType !== 'mouse' })
+      if (tool === 'auto') setBoxStart(p)
+      start(e, { kind: 'tap', start: p, x: e.clientX, y: e.clientY, shift: e.shiftKey, touch: mobile && e.pointerType !== 'mouse' })
     }
   }
 
@@ -393,6 +399,10 @@ export default function ImageStage({
     drag.current = null
     setDragging(false)
     if (touch) setMouse(null)
+    if (d?.kind === 'tap' && d.start && tool === 'auto' && Math.min(Math.abs(e.clientX - d.x), Math.abs(e.clientY - d.y)) >= 8) {
+      onWand(d.start, d.shift, toImage(e))
+      return
+    }
     if (d?.kind === 'tap' && (d.touch || Math.hypot(e.clientX - d.x, e.clientY - d.y) < 8)) {
       const p = toImage(e)
       if (tool === 'area') onDraftPoint(p)
@@ -406,21 +416,26 @@ export default function ImageStage({
     setDragging(false)
   }
 
-  const selectable = !tool || tool === 'auto' || (tool === 'area' && !draft.length)
+  const selectable = !addMode && (!tool || tool === 'auto' || (tool === 'area' && !draft.length))
 
   function shapes(u: number, interactive: boolean) {
     const glow = { filter: 'drop-shadow(0 0 5px rgba(81,112,255,.8))' }
+    const box = tool === 'auto' && dragging && boxStart
     const last = draft[draft.length - 1]
     return (
       <>
+        {box && mouse && <rect x={Math.min(box.x, mouse.x)} y={Math.min(box.y, mouse.y)}
+          width={Math.abs(mouse.x-box.x)} height={Math.abs(mouse.y-box.y)} pointerEvents="none"
+          fill="rgba(81,112,255,.1)" stroke="#5170ff" strokeWidth={2*u} strokeDasharray={6*u} />}
         {photo.areas.map((area) => {
           if (!area.closed) return null
           const selected = area.id === selectedId
           const fill = selected ? 'rgba(224,30,60,.20)' : 'rgba(224,30,60,.10)'
           return (
-            <polygon
+            <path
               key={area.id}
-              points={toPoints(area.points)}
+              fillRule="evenodd"
+              d={outline(area)}
               fill={fill}
               stroke={RED}
               strokeWidth={selected ? 3 : 2}
@@ -507,7 +522,7 @@ export default function ImageStage({
           )
         })}
 
-        {segment && (
+        {segment && showSegment && (
           <SegmentShape
             seg={segment}
             u={u}
@@ -517,7 +532,7 @@ export default function ImageStage({
             onGrab={(end, e) => grab(e, { kind: 'segment', end: mobile ? (nearest([segment.a, segment.b], toImage(e)) ? 'b' : 'a') : end })}
           />
         )}
-        {marker && !segment && (
+        {marker && showSquare && !segment && (
           <polygon
             points={toPoints(marker)}
             fill="transparent"
@@ -529,7 +544,7 @@ export default function ImageStage({
             onPointerDown={interactive ? (e) => grab(e, { kind: 'marker', start: toImage(e), orig: marker }) : undefined}
           />
         )}
-        {(segment ? markerDraft : (marker ?? markerDraft)).map((c, i) => (
+        {(segment || !showSquare ? markerDraft : (marker ?? markerDraft)).map((c, i) => (
           <g key={i}>
             <circle cx={c.x} cy={c.y} r={7 * u} fill={BLUE} stroke="#fff" strokeWidth={2} vectorEffect="non-scaling-stroke" style={glow} pointerEvents="none" />
             {interactive && marker && !segment && tool === 'marker' && !spaceDown && (
@@ -701,7 +716,7 @@ export default function ImageStage({
         />
       )}
 
-      {ready && segment && !dragging && !ruler && (
+      {ready && segment && showSegment && !dragging && !ruler && (
         tool === 'segment' ? (
           <MmForm
             key={segment.mm}
@@ -774,9 +789,10 @@ function MmForm({ left, top, bounds, value, button, title, onSubmit, onCancel }:
   onSubmit: (mm: number) => void
   onCancel?: () => void
 }) {
-  const [text, setText] = useState(value ? String(value).replace('.', ',') : '')
-  const mm = Number(text.replace(',', '.').trim())
-  const ok = text.trim() !== '' && Number.isFinite(mm) && mm >= 0.1 && mm <= 10000
+  const [unit, setUnit] = useState(displayUnit(value))
+  const [text, setText] = useState(value ? String(value / units[unit]).replace('.', ',') : '')
+  const mm = Number(text.replace(',', '.').trim()) * units[unit]
+  const ok = text.trim() !== '' && Number.isFinite(mm) && mm >= 1e-9 && mm <= 10000
   const above = top > bounds.h - 64
   const clampedLeft = clamp(left, 108, Math.max(108, bounds.w - 108))
   const clampedTop = above ? clamp(top - 48, 8, Math.max(8, bounds.h - 46)) : clamp(top + 10, 8, Math.max(8, bounds.h - 46))
@@ -799,11 +815,14 @@ function MmForm({ left, top, bounds, value, button, title, onSubmit, onCancel }:
         onChange={(e) => setText(e.target.value)}
         inputMode="decimal"
         placeholder="длина"
-        aria-label="Длина отрезка, мм"
+        aria-label={`Длина отрезка, ${unit}`}
         autoFocus={!value}
         className="h-7 w-16 border border-lab-sky/40 bg-transparent px-1.5 text-white outline-none placeholder:text-lab-text/40 focus:border-lab-blue"
       />
-      <span className="pr-1 text-lab-text/75">мм</span>
+      <select className="h-7 bg-lab-bg text-lab-text" aria-label="Единицы отрезка"
+        value={unit} onChange={(e) => setUnit(e.target.value as keyof typeof units)}>
+        {Object.keys(units).map(u => <option key={u}>{u}</option>)}
+      </select>
       {ok && mm >= 10 && <span className="hidden pr-1 text-[10.5px] text-lab-text/50 sm:inline">({fmt(mm / 10, 1)} см)</span>}
       <button
         type="submit"

@@ -4,6 +4,7 @@ import { AlertTriangle, ImagePlus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import AppHeader from '@/components/AppHeader'
 import CompareView from '@/components/CompareView'
+import Laboratory from '@/components/Laboratory'
 import Editor from '@/components/Editor'
 import EmptyState, { FolderEmptyState, LoadingState } from '@/components/EmptyState'
 import PhotoList, { PhotoStrip } from '@/components/PhotoList'
@@ -24,7 +25,7 @@ import {
 } from '@/lib/folders'
 import { today } from '@/lib/format'
 import { formatSquareMm } from '@/lib/markerSize'
-import { pointsSig, scaleOf, squareSizeMmOf } from '@/lib/measure'
+import { areaSig, scaleOf, squareSizeMmOf } from '@/lib/measure'
 import { normalizeCameraFile } from '@/lib/camera'
 import { activeWorkspace, createPhoto, isImageFile, photoFromServer, scaleFromServer } from '@/lib/photos'
 import { downloadBlob } from '@/lib/report'
@@ -44,6 +45,7 @@ export default function HomePage() {
   const [importTotal, setImportTotal] = useState(0)
   const [removingFolder, setRemovingFolder] = useState<string | null>(null)
   const [confirmDeleteFolder, setConfirmDeleteFolder] = useState<string | null>(null)
+  const [pendingNavigation, setPendingNavigation] = useState<string | null>(null)
   const [activeId, setActiveId] = useState<string | null>(null)
   // «Масштабирование»: picking — идёт выбор фото, picked — выбранные по порядку, normIds — уже приведённые
   const [picking, setPicking] = useState(false)
@@ -89,7 +91,8 @@ export default function HomePage() {
 
   if (selectionFolder !== currentFolder) {
     setSelectionFolder(currentFolder)
-    setActiveId(null)
+    setActiveId(pendingNavigation)
+    setPendingNavigation(null)
     setPicking(false)
     setPicked([])
     setNormIds(null)
@@ -118,9 +121,9 @@ export default function HomePage() {
   const photoFingerprint = (p: Photo) => {
     const areasSig = p.areas
       .filter((a) => a.closed && a.points.length >= 3)
-      .map((a) => `${pointsSig(a.points)}:${a.server?.areaMm2 ?? ''}`)
+      .map((a) => `${areaSig(a)}:${a.server?.areaMm2 ?? ''}`)
       .join(';')
-    return `${p.name}|${p.folderPath}|${p.server?.sig ?? ''}|${areasSig}`
+    return `${p.name}|${p.folderPath}|${p.server?.sig ?? ''}|${areasSig}|${JSON.stringify(p.review)}`
   }
 
   const loadLibrary = useCallback(
@@ -312,7 +315,9 @@ export default function HomePage() {
       setPicking(false)
 
       const failed: string[] = []
-      const CONCURRENCY = 3
+      let stacks = 0
+      // Декодированные TIFF занимают до нескольких сотен МБ на кадр.
+      const concurrency = images.some(({ file }) => /\.tiff?$/i.test(file.name) || file.type === 'image/tiff') ? 1 : 3
       let cursor = 0
       const worker = async () => {
         while (cursor < created.length) {
@@ -328,12 +333,16 @@ export default function HomePage() {
               ...photo,
               serverId: image.id,
               name: image.filename,
+              format: image.format,
+              bitDepth: image.bit_depth,
+              morePages: image.has_more_pages,
               url: image.urls.file,
               width: image.width,
               height: image.height,
               status: 'ready',
               ...scaleFromServer(image),
             }
+            if (ready.morePages) stacks++
             sync.register(ready)
             updatePhoto(photo.id, ready)
           } catch (e) {
@@ -343,8 +352,9 @@ export default function HomePage() {
           }
         }
       }
-      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, created.length) }, worker))
+      await Promise.all(Array.from({ length: Math.min(concurrency, created.length) }, worker))
       const ok = created.length - failed.length
+      if (stacks) toast.warning(`Многостраничных TIFF — ${stacks}. Для измерений открыта только первая страница.`)
       if (failed.length) toast.error(`Не удалось загрузить: ${failed.join('; ')}`)
       if (ok) toast.success(ok === 1 ? 'Фото добавлено' : `Добавлено фото: ${ok}`)
     },
@@ -377,6 +387,7 @@ export default function HomePage() {
   // C — сравнение серии, Esc — закрыть модалку или выйти из сравнения
   const keyHandler = useRef<(e: KeyboardEvent) => void>(() => {})
   keyHandler.current = (e: KeyboardEvent) => {
+    if (document.querySelector('dialog[open]') || e.defaultPrevented) return
     if (confirmDeleteFolder) {
       if (e.key === 'Escape') setConfirmDeleteFolder(null)
       return
@@ -678,7 +689,7 @@ export default function HomePage() {
     () =>
       active
         ? folderPhotos
-            .filter((p) => p.id !== active.id && p.status === 'ready' && !p.segment)
+            .filter((p) => p.id !== active.id && p.status === 'ready' && !p.segment && !p.server?.calibration?.reference)
             .map((p) => squareSizeMmOf(p))
         : [],
     [folderPhotos, active],
@@ -686,7 +697,7 @@ export default function HomePage() {
 
   const applySquareSizeToFolder = useCallback(
     (mm: number) => {
-      const targetIds = new Set(folderPhotos.filter((p) => p.status === 'ready' && !p.segment).map((p) => p.id))
+      const targetIds = new Set(folderPhotos.filter((p) => p.status === 'ready' && !p.segment && !p.server?.calibration?.reference).map((p) => p.id))
       if (!targetIds.size) return
       setPhotos((prev) =>
         prev.map((p) => (targetIds.has(p.id) && squareSizeMmOf(p) !== mm ? { ...p, markerSizeMm: mm } : p)),
@@ -767,6 +778,29 @@ export default function HomePage() {
         onSaveFiles={() => void saveFiles()}
         onSaveZip={() => void saveZip()}
       />
+      {!picking && <Laboratory
+        key={currentGroup}
+        group={currentGroup}
+        folder={currentFolder}
+        photos={photos}
+        active={active}
+        flush={sync.flush}
+        replace={image => {
+          const local = photosRef.current.find(p => p.serverId === image.id)
+          if (!local || sync.isDirty(local)) return
+          const { photo, links } = photoFromServer(image)
+          photo.id = local.id
+          sync.register(photo, links)
+          updatePhoto(local.id, photo)
+        }}
+        onReview={(id, review) => updatePhoto(id, { review })}
+        open={p => {
+          if (p.folderPath !== currentFolder) {
+            setPendingNavigation(p.id)
+            openFolder(p.folderPath)
+          } else setActiveId(p.id)
+        }}
+      />}
       <Shell panel={panel} hideRail={picking}>
         {view}
       </Shell>
@@ -834,7 +868,7 @@ export default function HomePage() {
       <input
         ref={fileInput}
         type="file"
-        accept="image/*"
+        accept="image/*,.tif,.tiff"
         multiple
         hidden
         aria-label="Выбрать фото"

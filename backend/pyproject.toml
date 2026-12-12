@@ -4,12 +4,17 @@ version = "0.1.0"
 requires-python = ">=3.13"
 dependencies = [
     "fastapi>=0.143.2",
+    "imagecodecs>=2026.11.11",
     "numpy>=1.26",
     "opencv-python-headless>=4.8",
     "pillow>=10.1",
     "pillow-heif>=0.16",
     "python-dotenv>=1.2.4",
     "python-multipart>=0.0.32",
+    "reportlab>=5.1.0",
+    "shapely>=2.2.0",
+    "tesserocr>=2.13.0",
+    "tifffile>=2026.11.26",
     "uvicorn[standard]>=0.54.0",
 ]
 

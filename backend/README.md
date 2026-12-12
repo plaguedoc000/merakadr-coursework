@@ -5,7 +5,7 @@
 
 ## Запуск
 
-Нужен Python 3.10+.
+Нужен Python 3.13. Для TIFF, автоопределения масштаба, пакетной обработки и запуска без интернета см. [руководство](../docs/laboratory.md) и [испытания](../docs/validation.md).
 
 **Mac / Linux:**
 ```bash
@@ -28,7 +28,7 @@ uvicorn app.main:app --reload --port 8000
 Проверка: откройте **http://localhost:8000/api/docs** — там все адреса, их можно вызвать прямо из браузера
 (кнопка «Try it out»). Фото и результаты хранятся в папке `data/` рядом с кодом.
 
-Тесты: `pip install -r requirements-dev.txt && python -m pytest -q` (257 тестов).
+Тесты: `pip install -r requirements-dev.txt && python -m pytest -q`.
 
 **Сложные фото из Blender** (`tests/fixtures/blender/`, тесты — `tests/test_blender_scenes.py`): 33 отрендеренные сцены —
 наклон камеры до 60°, резкая тень, блик на эталоне, вспышка, шум и сжатие JPEG, размытие, коврик с сеткой 1 см,
@@ -232,7 +232,12 @@ uvicorn app.main:app --reload --port 8000
 | `ONESCALE_MARKER_TOL_MM` | `0.1` | допуск изготовления эталона (входит в ±%) |
 | `ONESCALE_TILT_SIDE_RATIO` | `0.08` | с какой «трапецией» включать перспективу в режиме auto |
 | `ONESCALE_SMALL_MARKER_PX` | `60` | порог предупреждения «эталон мелкий» |
-| `ONESCALE_MAX_UPLOAD_MB` | `60` | максимальный размер файла |
+| `ONESCALE_MAX_UPLOAD_MB` | `1` | лимит обычного фото, МиБ |
+| `ONESCALE_MAX_TIFF_MB` | `128` | лимит файла TIFF, МиБ |
+| `ONESCALE_MAX_TIFF_DECODED_MB` | `256` | лимит данных декодированной страницы TIFF, МиБ |
+| `ONESCALE_MAX_IMAGE_PIXELS` | `120000000` | максимальное число пикселей |
+| `ONESCALE_CACHE_IMAGES` | `6` | число рабочих изображений в кэше |
+| `ONESCALE_CACHE_MB` | `256` | суммарный лимит рабочих изображений в кэше, МиБ |
 
 ### Структура
 

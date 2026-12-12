@@ -12,9 +12,10 @@ x вправо, y вниз, (0, 0) — левый верхний угол.
 from __future__ import annotations
 
 import math
-from typing import Iterable, Sequence
+from typing import Iterable
 
 import numpy as np
+from shapely import LinearRing
 
 from . import config
 from .errors import AppError, bad_input
@@ -93,6 +94,10 @@ def _segments_intersect(p1, p2, q1, q2) -> np.ndarray:
 def is_self_intersecting(p: np.ndarray) -> bool:
     n = len(p)
     if n < 4:
+        return False
+    # Для обычного контура проверка GEOS обходится без попарного перебора.
+    # Касания у старых измерений по-прежнему отделяем от строгих пересечений.
+    if LinearRing(p).is_simple:
         return False
     a = p
     b = np.roll(p, -1, axis=0)
@@ -254,7 +259,7 @@ def build_calibration(
     # 2) поза эталона при известном фокусном расстоянии (pose.py) — фокусное из EXIF или как у телефона;
     #    видимые стороны листа (лист не целиком в кадре) её уточняют;
     # 3) только по трапеции эталона — если она заметно сильнее шума измерения углов
-    by_sheet = bool(plane) and plane.get("source") in ("sheet", "grid") and perspective != "off"
+    by_sheet = bool(plane) and plane.get("source") in ("sheet", "grid", "frame") and perspective != "off"
     edges = plane.get("lines") if plane and plane.get("source") == "edges" else None
     pose = None
     focal_px = None
@@ -379,21 +384,23 @@ def build_segment_calibration(segment_px, length_mm: float, image_size: tuple[in
     Даёт только масштаб: наклон камеры по отрезку не виден, поэтому снимать нужно сверху.
     Чтобы остальной код работал как с квадратом, рядом строим «виртуальный» квадрат стороной
     DEFAULT_MARKER_MM в масштабе отрезка."""
-    if not (0.1 <= length_mm <= 10000):
-        raise bad_input("BAD_SEGMENT_LENGTH", "Длина отрезка должна быть от 0,1 до 10 000 мм")
+    if not (1e-9 <= length_mm <= 10000):
+        raise bad_input("BAD_SEGMENT_LENGTH", "Длина отрезка должна быть от 10⁻⁹ до 10 000 мм")
     seg = to_points(segment_px, min_points=2, max_points=2, name="segment")
     len_px = float(np.hypot(*(seg[1] - seg[0])))
     if len_px < 4:
         raise bad_input("SEGMENT_TOO_SHORT", "Концы отрезка слишком близко друг к другу (меньше 4 пикселей)")
     px_per_mm = len_px / length_mm
-    side_mm = config.DEFAULT_MARKER_MM
+    side_mm = min(config.DEFAULT_MARKER_MM, length_mm)
     corners = segment_square(seg, length_mm, side_mm)
     side_px = side_mm * px_per_mm
     affine = fit_affine(corners, marker_square_mm(side_mm))
 
     sigma_px = max(float(sigma_px or config.MANUAL_CORNER_SIGMA_PX), config.MIN_AUTO_CORNER_SIGMA_PX)
     # длина отрезка неточна на ошибку двух концов; плюс допуск шкалы
-    rel_scale = math.sqrt((math.sqrt(2) * sigma_px / len_px) ** 2 + (config.MARKER_TOLERANCE_MM / length_mm) ** 2)
+    # Для микрошкал допуск печатного маркера неприменим. Здесь учитываются только концы.
+    tolerance = config.MARKER_TOLERANCE_MM if length_mm >= 1 else 0
+    rel_scale = math.hypot(math.sqrt(2) * sigma_px / len_px, tolerance / length_mm)
     area_unc_pct = 200.0 * rel_scale
 
     warnings: list[dict] = []

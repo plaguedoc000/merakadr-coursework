@@ -187,7 +187,7 @@ export function selfIntersects(points: Pt[]) {
 // «Виртуальный» квадрат MARKER_MM×MARKER_MM в масштабе отрезка: центр в середине отрезка, стороны вдоль и поперёк.
 // Так эталон-отрезок работает везде, где ждут квадрат (как segment_square на бэкенде)
 export function segmentQuad(seg: Segment): Quad {
-  const k = MARKER_MM / seg.mm / 2
+  const k = Math.min(MARKER_MM, seg.mm) / seg.mm / 2
   const u = { x: (seg.b.x - seg.a.x) * k, y: (seg.b.y - seg.a.y) * k }
   const n = { x: -u.y, y: u.x }
   const m = { x: (seg.a.x + seg.b.x) / 2, y: (seg.a.y + seg.b.y) / 2 }

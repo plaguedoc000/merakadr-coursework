@@ -1,7 +1,7 @@
-// Сжатие фото перед отправкой: на сервер уходит JPEG не больше 1 МБ (ONESCALE_MAX_UPLOAD_MB на бэкенде).
+// TIFF передаётся без изменений. Для остальных крупных фото используется JPEG до 1 МБ (ONESCALE_MAX_UPLOAD_MB на бэкенде).
 // EXIF переносится в сжатую копию: по фокусному расстоянию сервер исправляет наклон камеры
 
-import { loadImage } from './photos'
+import { loadImage } from './photos.ts'
 
 const LIMIT = 1_000_000 // с запасом до 1 МиБ, которые пропускает сервер
 const START_SIDE = 4096 // больше 1 МБ всё равно не влезет; заодно холст не больше 16 Мп — предел Safari на iPhone
@@ -63,7 +63,7 @@ function toJpeg(canvas: HTMLCanvasElement) {
 
 // Фото до 1 МБ уходит как есть. Крупнее — уменьшаем, пока JPEG не влезет в 1 МБ
 export async function compressForUpload(file: File): Promise<File> {
-  if (file.size <= LIMIT) return file
+  if (/\.tiff?$/i.test(file.name) || file.type === 'image/tiff' || file.size <= LIMIT) return file
   const url = URL.createObjectURL(file)
   let img: HTMLImageElement
   try {

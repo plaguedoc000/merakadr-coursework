@@ -1,4 +1,4 @@
-import { fmt, today } from './format'
+import { fmt, pickScaleBar, today } from './format'
 import { scaleOf, totalsOf } from './measure'
 import { MARKER_COLOR, areaColor, loadImage } from './photos'
 import type { Photo } from './types'
@@ -51,12 +51,11 @@ export async function exportComparePng(photos: Photo[]) {
   ctx.font = font(20)
   ctx.fillText(`Все фото приведены к масштабу ${fmt(t, 1)} пикс в 1 мм`, pad, 88 * u)
 
-  // линейка 1 см
-  const bar = 10 * t
+  const { px: bar, label } = pickScaleBar(t, 160 * u)
   ctx.fillStyle = '#23313d'
   ctx.fillRect(width - pad - bar, 50 * u, bar, 8 * u)
   ctx.textAlign = 'center'
-  ctx.fillText('1 см', width - pad - bar / 2, 88 * u)
+  ctx.fillText(label, width - pad - bar / 2, 88 * u)
   ctx.textAlign = 'start'
 
   let x = pad
@@ -75,14 +74,18 @@ export async function exportComparePng(photos: Photo[]) {
     ctx.lineWidth = 3 * u
     ctx.strokeStyle = MARKER_COLOR
     // эталон: квадрат или отрезок
-    if (photo.segment) path([photo.segment.a, photo.segment.b], false)
-    else path(photo.marker!)
-    ctx.stroke()
+    if (!['grid', 'frame', 'preset'].includes(photo.server?.calibration?.reference ?? '')) {
+      if (photo.segment) path([photo.segment.a, photo.segment.b], false)
+      else path(photo.marker!)
+      ctx.stroke()
+    }
     photo.areas.forEach((area, i) => {
       if (!area.closed) return
       ctx.strokeStyle = areaColor(i)
-      path(area.points)
-      ctx.stroke()
+      for (const ring of [area.points, ...(area.holes ?? [])]) {
+        path(ring)
+        ctx.stroke()
+      }
     })
 
     const total = totalsOf(photo).mm2

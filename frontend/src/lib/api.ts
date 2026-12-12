@@ -1,3 +1,16 @@
+import type { Area, Pt } from './types'
+
+export type Reference = 'square' | 'grid' | 'frame' | 'scale_bar' | 'ruler'
+export type Optics = { name: string; width: number; height: number; px_per_mm: number }
+export type Review = { status: 'approved' | 'rejected' | 'pending'; score?: number; reason?: string }
+export type Batch = {
+  id: string; done: number; total: number; state: 'running' | 'queued' | 'stopping' | 'finished' | 'failed' | 'cancelled'
+  errors: Record<string, string>; updated: string[]
+}
+export type Region = { points: [number, number][]; holes: [number, number][][] }
+export type RefineMode = 'new' | 'add' | 'subtract'
+export type Intensity = { channel: string; min: number; max: number; mean: number; median: number; std: number; raw_int_den: number; int_den?: number }
+
 // Все запросы к бэкенду идут через этот файл. Типы повторяют ответы backend/app/main.py
 // Все координаты — в пикселях фото с бэкенда (urls.file), а не экрана
 
@@ -6,6 +19,11 @@ export type ApiWarning = { code: string; message: string }
 export type Health = { status: string; version: string; images: number; heic_supported: boolean }
 
 export type ApiCalibration = {
+  reference?: Reference | 'preset'
+  label?: string
+  pitch_mm?: number
+  steps?: number
+  paper?: string
   kind?: 'square' | 'segment'
   corners_px: [number, number][]
   marker_size_mm?: number
@@ -24,6 +42,25 @@ export type ApiMeasurement = {
   label: string | null
   shape: 'polygon' | 'circle' | 'ellipse'
   points?: [number, number][]
+  holes?: [number, number][][]
+  intensity?: Intensity[]
+  origin?: 'click' | 'series' | 'manual' | 'corrected'
+  gross_area_mm2?: number
+  holes_area_mm2?: number
+  holes_pct?: number
+  holes_count?: number
+  feret_max_mm?: number
+  feret_min_mm?: number
+  feret_angle_deg?: number
+  bbox_width_mm?: number
+  bbox_height_mm?: number
+  ellipse_major_mm?: number
+  ellipse_minor_mm?: number
+  ellipse_angle_deg?: number
+  aspect_ratio?: number
+  circularity?: number
+  roundness?: number
+  solidity?: number
   area_mm2: number | null
   perimeter_mm: number | null
   uncertainty_pct: number | null
@@ -33,6 +70,10 @@ export type ApiMeasurement = {
 export type ApiImage = {
   id: string
   filename: string
+  bit_depth: number
+  format: string
+  has_more_pages: boolean
+  review?: Review
   folder_path: string
   width: number
   height: number
@@ -122,6 +163,7 @@ export const api = {
   uploadImage: (file: File, group: string, folderPath = '') => {
     const form = new FormData()
     form.append('files', file, file.name)
+    form.append('reference', 'smart')
     form.append('group', group)
     form.append('folder_path', folderPath)
     return request<Upload>('/images', { method: 'POST', body: form })
@@ -157,16 +199,20 @@ export const api = {
       body: JSON.stringify({ segment: pairs([seg.a, seg.b]), segment_mm: seg.mm }),
     }),
 
-  addArea: (id: string, points: { x: number; y: number }[], label: string) =>
+  validateArea: (id: string, points: Pt[], holes: Pt[][]) =>
+    request<ApiMeasurement>(`/images/${id}/measurements`, {
+      method: 'POST', body: JSON.stringify({ points: pairs(points), holes: holes.map(pairs), save: false }),
+    }),
+  addArea: (id: string, area: Area, label: string) =>
     request<ApiMeasurement>(`/images/${id}/measurements`, {
       method: 'POST',
-      body: JSON.stringify({ shape: 'polygon', points: pairs(points), label }),
+      body: JSON.stringify({ shape: 'polygon', points: pairs(area.points), holes: area.holes?.map(pairs), origin: area.origin === 'series' ? 'corrected' : area.origin, label }),
     }),
 
-  updateArea: (id: string, mid: string, points: { x: number; y: number }[]) =>
+  updateArea: (id: string, mid: string, area: Area) =>
     request<ApiMeasurement>(`/images/${id}/measurements/${mid}`, {
       method: 'PATCH',
-      body: JSON.stringify({ shape: 'polygon', points: pairs(points) }),
+      body: JSON.stringify({ shape: 'polygon', points: pairs(area.points), holes: (area.holes ?? []).map(pairs) }),
     }),
 
   deleteArea: (id: string, mid: string) => send(`/images/${id}/measurements/${mid}`, { method: 'DELETE' }),
@@ -179,8 +225,29 @@ export const api = {
       body: JSON.stringify({ point: [point.x, point.y], union: union?.map(pairs) }),
     }),
 
+  reference: (id: string, reference: Reference, pitch_mm?: number) =>
+    request<ApiImage>(`/images/${id}/detect`, { method: 'POST', body: JSON.stringify({ reference, pitch_mm }) }),
+  preset: (id: string, preset: Optics) =>
+    request<ApiImage>(`/images/${id}/calibration`, { method: 'PUT', body: JSON.stringify({ preset }) }),
+  original: (id: string) => `/api/images/${id}/original`,
+  preview: (id: string) => `/api/images/${id}/preview?max_side=128`,
+  rectify: (id: string) => `/api/images/${id}/standardized?mode=rectify&format=png`,
+  frame: (paper: string, grid: boolean) => `/api/frame.pdf?paper=${paper}&grid=${grid}`,
+  getImage: (id: string) => request<ApiImage>(`/images/${id}`),
+  refine: (id: string, point: Pt, mode: RefineMode, target: Area | null, tolerance: number, detectHoles: boolean, end?: Pt) =>
+    request<{ regions: Region[]; warnings: ApiWarning[] }>(`/images/${id}/refine`, {
+      method: 'POST',
+      body: JSON.stringify({ point: [point.x, point.y], mode, current: target && pairs(target.points),
+        holes: target?.holes?.map(pairs), tolerance, detect_holes: detectHoles, box: end && pairs([point, end]) }),
+    }),
+  startBatch: (targets: string[], examples: string[], preset?: Optics) =>
+    request<{ id: string }>('/batches', { method: 'POST', body: JSON.stringify({ targets, examples, preset }) }),
+  batch: (id: string, cancel = false) => request<Batch>(`/batches/${id}`, { method: cancel ? 'DELETE' : 'GET' }),
+  review: (id: string, status: Review['status'], reason = '') =>
+    request<Review>(`/images/${id}/review`, { method: 'PUT', body: JSON.stringify({ status, reason }) }),
+
   // дата в таблице — по часам пользователя
-  exportCsv: async (list: string[]) => (await send(`/export.csv?${ids(list)}&tz=${-new Date().getTimezoneOffset()}`)).blob(),
+  exportCsv: async (list: string[]) => (await send(`/export.csv?extended=true&${ids(list)}&tz=${-new Date().getTimezoneOffset()}`)).blob(),
 
   // «Сохранить файлы»: фото в общем масштабе с контурами и подписью. Одно фото — JPG, несколько — ZIP
   exportFiles: async (list: string[]) => (await send(`/export/files?${ids(list)}&tz=${-new Date().getTimezoneOffset()}`)).blob(),
