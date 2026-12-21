@@ -444,3 +444,148 @@ def test_hierarchical_millimeter_paper_does_not_alias_to_5mm():
     assert cal is not None
     # Не должен «залипать» на 5-мм (~46.5 пикс/мм) или 10-мм (~93 пикс/мм) деления
     assert 8.5 < cal["px_per_mm"] < 10.2
+
+
+def test_dual_sided_metal_ruler_prefers_metric_scale():
+    from app.references import find_reference
+
+    canvas = np.full((700, 1400), 215, dtype=np.uint8)
+    # Сплошная тёмная кромка сверху и снизу (как у металлической линейки)
+    cv2.line(canvas, (40, 120), (1360, 120), 30, 5)
+    cv2.line(canvas, (40, 540), (1360, 540), 30, 5)
+    # Верхняя дюймовая шкала (1/10" ~ 63.5 px при 25 px/мм)
+    for i in range(21):
+        x = 60 + int(round(i * 63.5))
+        length = 55 if i % 10 == 0 else (38 if i % 5 == 0 else 24)
+        cv2.line(canvas, (x, 120), (x, 120 + length), 30, 2)
+    # Нижняя метрическая шкала (1 мм = 25 px)
+    for i in range(51):
+        x = 60 + i * 25
+        length = 60 if i % 10 == 0 else (40 if i % 5 == 0 else 24)
+        cv2.line(canvas, (x, 540), (x, 540 - length), 30, 2)
+    cal = find_reference(canvas, "ruler")
+    assert cal is not None
+    assert 24.0 < cal["px_per_mm"] < 26.0
+
+
+def test_uniform_bars_without_hierarchy_are_not_detected_as_ruler():
+    from app.references import _choose_metric_row, _read_ruler_label, _rows, _ticks_directional, DATA, PyTessBaseAPI
+
+    # Имитация клавиш клавиатуры, примыкающих к общей кромке (как на реальном фото стола):
+    # классический _ticks отбрасывает их из-за кромки, а _ticks_directional должен отсеять без иерархии длин и цифр.
+    canvas = np.full((500, 1000), 220, dtype=np.uint8)
+    cv2.line(canvas, (40, 200), (960, 200), 30, 6)
+    for i in range(18):
+        x = 60 + i * 48
+        cv2.rectangle(canvas, (x, 200), (x + 8, 290), 30, -1)
+    dir_rows = _rows(_ticks_directional(canvas), max_rows=3, min_count=10)
+    kept = []
+    with PyTessBaseAPI(path=DATA, lang="eng+rus") as ocr:
+        for origin, step, n, count, period in dir_rows:
+            div, lbl = _read_ruler_label(ocr, canvas, origin, step, n)
+            if not div and not lbl and max(period["m5"], period["m10"], period["m4"], period["m8"]) < 0.18:
+                continue
+            kept.append((origin, step, n, count, period, div, lbl, True))
+    assert _choose_metric_row(kept) is None
+
+
+def test_frame_a6_pdf_roundtrip(client):
+    import fitz
+    from app.frames import detect_frame
+
+    resp = client.get("/api/frame.pdf?paper=A6&grid=true")
+    assert resp.status_code == 200
+    doc = fitz.open(stream=resp.content, filetype="pdf")
+    pix = doc[0].get_pixmap(dpi=150, colorspace=fitz.csGRAY)
+    gray = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
+    cal = detect_frame(gray)
+    assert cal is not None
+    assert cal["paper"] == "A6"
+    expected_ppm = 150 / 25.4
+    assert abs(cal["px_per_mm"] - expected_ppm) / expected_ppm < 0.02
+
+
+def test_boundary_refine_and_operator_audit(client):
+    img = np.full((600, 600, 3), 230, dtype=np.uint8)
+    cv2.ellipse(img, (300, 300), (90, 70), 15, 0, 360, (120, 120, 200), -1)
+    cv2.ellipse(img, (300, 300), (90, 70), 15, 0, 360, (60, 60, 140), 3)
+    meta = add(client, img)
+    client.patch(f"/api/images/{meta['id']}", json={"filename": "wound_0 суток.png"})
+    iid = meta["id"]
+    client.put(f"/api/images/{iid}/calibration", json={"segment": [[10, 10], [110, 10]], "segment_mm": 10.0})
+    ref = client.post(
+        f"/api/images/{iid}/refine",
+        json={"point": [300, 300], "mode": "new", "strategy": "boundary", "tolerance": 25},
+    )
+    assert ref.status_code == 200
+    body = ref.json()
+    assert body["algorithm"] == "boundary_dp_v1"
+    pts = body["regions"][0]["points"]
+    assert len(pts) >= 8
+    saved = client.post(
+        f"/api/images/{iid}/measurements",
+        json={
+            "points": pts,
+            "origin": "click",
+            "provenance": {
+                "algorithm": body["algorithm"],
+                "confidence": body["confidence"],
+                "spread_pct": body["spread_pct"],
+                "initial_points": pts,
+            },
+        },
+    ).json()
+    assert saved["operator_delta_pct"] == 0.0
+    assert saved["operator_dice"] == 1.0
+    # Имитируем небольшую правку оператором (сдвигаем вершины)
+    shifted = [[x + (15 if x > 300 else 0), y] for x, y in pts]
+    patched = client.patch(f"/api/images/{iid}/measurements/{saved['id']}", json={"points": shifted}).json()
+    assert patched["origin"] == "corrected"
+    assert patched["operator_delta_pct"] > 1.0
+    assert 0.5 < patched["operator_dice"] < 1.0
+    assert patched["initial_area_mm2"] == pytest.approx(saved["area_mm2"], rel=1e-3)
+
+
+def test_series_xlsx_and_operator_comparison(client):
+    from io import BytesIO
+    from openpyxl import load_workbook
+
+    sq = [[10, 10], [110, 10]]
+    pts0 = [[100, 100], [300, 100], [300, 300], [100, 300]]
+    pts7 = [[100, 100], [260, 100], [260, 260], [100, 260]]
+    m0 = add(client, sample())
+    client.patch(f"/api/images/{m0['id']}", json={"filename": "mouse1_0 сутки.png"})
+    m7 = add(client, sample())
+    client.patch(f"/api/images/{m7['id']}", json={"filename": "mouse1_7 сутки.png"})
+    for m, day, pts in ((m0, 0, pts0), (m7, 7, pts7)):
+        client.patch(f"/api/images/{m['id']}", json={"subject": "Самец №1", "day": day})
+        client.put(f"/api/images/{m['id']}/calibration", json={"segment": sq, "segment_mm": 10.0})
+        client.post(f"/api/images/{m['id']}/measurements", json={"points": pts, "origin": "manual"})
+
+    # Также проверим предупреждение при использовании глобального пресета в серии
+    client.put(
+        f"/api/images/{m7['id']}/calibration",
+        json={"preset": {"name": "Global", "px_per_mm": 10.0, "width": m7["width"], "height": m7["height"]}},
+    )
+    ser = client.get("/api/series").json()
+    assert len(ser["series"]) == 1
+    assert ser["series"][0]["items"][0]["pct_of_baseline"] == 100.0
+    assert ser["series"][0]["items"][1]["pct_of_baseline"] == pytest.approx(64.0, abs=0.2)
+    assert any(a["code"] == "MIXED_CALIBRATION" for a in ser["calibration_alerts"])
+
+    xlsx_resp = client.get("/api/export.xlsx")
+    assert xlsx_resp.status_code == 200
+    wb = load_workbook(BytesIO(xlsx_resp.content))
+    assert wb.sheetnames == ["Динамика серий", "Валидация и аудит", "Морфометрия"]
+    assert wb["Динамика серий"].max_row == 3
+
+    rep_a = client.get("/api/validation/report.json").json()
+    rep_b = [
+        {"filename": "mouse1_0 сутки.png", "area_mm2": 410.0, "points": [[100, 100], [302, 100], [302, 300], [100, 300]]},
+        {"filename": "mouse1_7 сутки.png", "area_mm2": 250.0, "points": [[100, 100], [257, 100], [257, 260], [100, 260]]},
+    ]
+    cmp = client.post("/api/validation/compare", json={"report_a": rep_a, "report_b": rep_b}).json()
+    assert cmp["n_matched"] == 2
+    assert cmp["icc_2_1"] > 0.98
+    assert cmp["median_dice"] > 0.98
+

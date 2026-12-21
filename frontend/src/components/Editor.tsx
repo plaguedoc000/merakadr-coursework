@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { AlertTriangle, Check, CircleDot, Minus, Plus, RotateCcw, ScanSearch, Shapes } from 'lucide-react'
+import { AlertTriangle, Check, CircleDot, Minus, Paintbrush, Plus, RotateCcw, ScanSearch, Shapes } from 'lucide-react'
 import { toast } from 'sonner'
 import ImageStage, { MAX_ZOOM, type Line, type Norm } from '@/components/ImageStage'
 import Workspace, { AreaRow, REDO_ARROW, StageTitle, ToolRail, UNDO_ARROW, type CalibrationPill } from '@/components/Workspace'
-import { api, type RefineMode } from '@/lib/api'
+import { api, type RefineMode, type RefineStrategy } from '@/lib/api'
 import { fmt, formatAreaMm2, formatLengthMm } from '@/lib/format'
 import { isConvex, MARKER_MM, orderQuad, segmentQuad, selfIntersects, sides } from '@/lib/geometry'
 import {
@@ -62,6 +62,8 @@ export default function Editor({
   const [ruler, setRuler] = useState<Line | null>(null)
   const [busy, setBusy] = useState(false)
   const [refinement, setRefinement] = useState<RefineMode>('new')
+  const [strategy, setStrategy] = useState<RefineStrategy>('color')
+  const [brushSize, setBrushSize] = useState<number | null>(null)
   const [tolerance, setTolerance] = useState(25)
   const [detectHoles, setDetectHoles] = useState(true)
   const [holeTarget, setHoleTarget] = useState<string | null>(null)
@@ -70,9 +72,10 @@ export default function Editor({
 
   const lastToolSeq = useRef(toolRequest?.seq ?? 0)
   useEffect(() => {
-    if (toolRequest && toolRequest.seq !== lastToolSeq.current) {
+      if (toolRequest && toolRequest.seq !== lastToolSeq.current) {
       lastToolSeq.current = toolRequest.seq
       setHoleTarget(null)
+      setBrushSize(null)
       setRefinement('new')
       setDraft([])
       setMarkerDraft([])
@@ -206,13 +209,30 @@ export default function Editor({
     busyRef.current = true
     setBusy(true)
     try {
-      const res = await api.refine(photo.serverId, p, mode, target, tolerance, detectHoles, end)
+      const res = await api.refine(photo.serverId, p, mode, target, tolerance, detectHoles, end, strategy)
       res.warnings.forEach(w => toast.warning(w.message))
       const convert = (ring: [number, number][]) => ring.map(([x, y]) => ({ x, y }))
-      const added: Area[] = res.regions.map((r, i) => ({
-        id: !i && target ? target.id : newId('a'), points: convert(r.points), holes: r.holes.map(convert),
-        closed: true, origin: target ? 'corrected' : 'click',
-      }))
+      const added: Area[] = res.regions.map((r, i) => {
+        const pts = convert(r.points)
+        const existingProv = i === 0 && target?.provenance ? target.provenance : undefined
+        return {
+          id: !i && target ? target.id : newId('a'),
+          points: pts,
+          holes: r.holes.map(convert),
+          closed: true,
+          origin: target ? 'corrected' : 'click',
+          provenance:
+            existingProv ??
+            (res.algorithm
+              ? {
+                  algorithm: res.algorithm,
+                  confidence: res.confidence,
+                  spread_pct: res.spread_pct,
+                  initial_points: pts,
+                }
+              : undefined),
+        }
+      })
       remember()
       onChange(ph => ({ areas: [...ph.areas.filter(a => a.id !== target?.id), ...added] }))
       setSelectedId(added[0].id)
@@ -823,6 +843,27 @@ export default function Editor({
 
       {tool === 'auto' && (
         <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-2 border border-lab-sky/25 bg-[#0A0D22]/90 px-2.5 py-1.5 font-mono text-xs lg:px-3">
+          <div className="flex shrink-0 border border-lab-sky/35" role="group" aria-label="Метод автовыделения">
+            {([
+              ['color', 'По цвету', 'Классическое выделение по цвету и контрасту'],
+              ['boundary', 'По границе', 'Для ран и трансплантатов со слабым контрастом: замкнутый контур в CIE Lab'],
+            ] as const).map(([v, label, hint]) => (
+              <button
+                key={v}
+                type="button"
+                aria-pressed={strategy === v}
+                title={hint}
+                onClick={() => setStrategy(v)}
+                className={cn(
+                  'h-7 px-2.5 text-[11px] font-semibold transition-colors',
+                  strategy === v ? 'bg-lab-blue text-white' : 'text-lab-text/80 hover:bg-white/[.05] hover:text-white',
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
           <div className="flex shrink-0 border border-lab-sky/35" role="group" aria-label="Режим автовыделения">
             {([
               ['new', 'Выделить', null],
@@ -888,7 +929,11 @@ export default function Editor({
             <span>Отверстия</span>
           </button>
 
-          <span className="ml-auto hidden text-[11px] text-lab-text/55 xl:inline">Клик по объекту или рамка</span>
+          <span className="ml-auto hidden text-[11px] text-lab-text/55 xl:inline">
+            {strategy === 'boundary'
+              ? 'Клик в центр или рамка вокруг раны (рамка точнее при слабом контрасте)'
+              : 'Клик по объекту или рамка'}
+          </span>
         </div>
       )}
 
@@ -925,7 +970,45 @@ export default function Editor({
             <>
               <button
                 type="button"
-                onClick={() => setHoleTarget(toDelete!.id)}
+                role="switch"
+                aria-checked={brushSize !== null}
+                onClick={() => setBrushSize((v) => (v === null ? 36 : null))}
+                title="Мягкая деформация края выбранной области мышкой"
+                className={cn(
+                  'flex h-7 items-center gap-1.5 border px-2.5 text-[11px] font-semibold transition-colors',
+                  brushSize !== null
+                    ? 'border-lab-blue bg-lab-blue text-white'
+                    : 'border-lab-sky/40 bg-lab-blue/12 text-lab-text hover:border-lab-blue hover:text-white',
+                )}
+              >
+                <Paintbrush className="size-3.5" aria-hidden="true" />
+                <span>Подтянуть край</span>
+              </button>
+              {brushSize !== null && (
+                <div className="flex shrink-0 border border-lab-sky/35" role="group" aria-label="Размер кисти">
+                  {([
+                    [20, 'S'],
+                    [36, 'M'],
+                    [60, 'L'],
+                  ] as const).map(([sz, lbl]) => (
+                    <button
+                      key={lbl}
+                      type="button"
+                      aria-pressed={brushSize === sz}
+                      onClick={() => setBrushSize(sz)}
+                      className={cn(
+                        'h-7 w-7 text-[10.5px] font-semibold transition-colors',
+                        brushSize === sz ? 'bg-lab-red text-white' : 'text-lab-text/80 hover:text-white',
+                      )}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => { setBrushSize(null); setHoleTarget(toDelete!.id) }}
                 className="flex h-7 items-center gap-1.5 border border-lab-red/60 bg-lab-red/15 px-2.5 text-[11px] font-semibold text-white hover:bg-lab-red/28"
               >
                 <CircleDot className="size-3.5 text-lab-red" aria-hidden="true" />
@@ -953,6 +1036,7 @@ export default function Editor({
       )}
       <ImageStage
         addMode={refinement !== 'new' || !!holeTarget}
+        brushRadiusPx={tool === 'area' && !draft.length && !holeTarget && selected ? brushSize : null}
         photo={photo}
         tool={tool}
         zoom={zoom}

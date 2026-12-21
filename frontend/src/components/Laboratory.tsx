@@ -23,7 +23,7 @@ import {
   X,
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { api, type ApiImage, type Batch, type Optics, type Reference, type Review } from '@/lib/api'
+import { api, type ApiImage, type Batch, type OperatorComparison, type Optics, type Reference, type Review, type SeriesReport } from '@/lib/api'
 import { fmt, formatAreaMm2, formatLengthMm } from '@/lib/format'
 import { scaleOf, totalsOf } from '@/lib/measure'
 import type { Photo, Tool } from '@/lib/types'
@@ -43,6 +43,7 @@ const REFERENCE_TITLES: Record<string, string> = {
 const DECISIONS = { approved: 'Принят', rejected: 'Отклонён', pending: 'На проверке' } as const
 
 const PAPER_SIZES = [
+  { id: 'A6', dims: '105 × 148 мм · коврик для мыши' },
   { id: 'A5', dims: '148 × 210 мм' },
   { id: 'A4', dims: '210 × 297 мм' },
   { id: 'A3', dims: '297 × 420 мм' },
@@ -61,7 +62,7 @@ const PITCH_PRESETS = [
 const isBatchPending = (job: Batch) => ['queued', 'running', 'stopping'].includes(job.state)
 
 type Protocol = { name: string; examples: string[]; preset?: Optics }
-export type LabPage = 'scale' | 'metrics' | 'batch' | 'reject' | 'print'
+export type LabPage = 'scale' | 'metrics' | 'batch' | 'validation' | 'reject' | 'print'
 
 type UseLabArgs = {
   group: string
@@ -70,6 +71,7 @@ type UseLabArgs = {
   active: Photo | null
   flush: () => Promise<void>
   replace: (image: ApiImage) => void
+  onPatchMeta?: (id: string, patch: { subject?: string | null; day?: number | null }) => void
   onReview: (id: string, review: Review) => void
   open: (photo: Photo) => void
   onSelectTool: (tool: Tool) => void
@@ -90,6 +92,7 @@ export function useLaboratory({
   photos,
   active,
   replace,
+  onPatchMeta,
   onReview,
   flush,
   open,
@@ -102,6 +105,8 @@ export function useLaboratory({
   const [pitch, setPitch] = useState('')
   const [paper, setPaper] = useState('A4')
   const [grid, setGrid] = useState(true)
+  const [seriesReport, setSeriesReport] = useState<SeriesReport | null>(null)
+  const [operatorCmp, setOperatorCmp] = useState<OperatorComparison | null>(null)
 
   const presetKey = 'merakadr-optics-' + group
   const jobKey = 'merakadr-batch-' + group
@@ -196,6 +201,13 @@ export function useLaboratory({
     }
     if (next === 'reject') {
       setReason(status?.reason ?? '')
+    }
+    if (next === 'validation') {
+      const targetIds = recursiveItems.map((p) => p.serverId!).filter(Boolean)
+      if (targetIds.length) {
+        setSeriesReport(null)
+        void api.series(targetIds).then(setSeriesReport).catch((e) => setError(e instanceof Error ? e.message : 'Не удалось загрузить протокол валидации'))
+      }
     }
     setPage(next)
     dialogRef.current?.showModal()
@@ -486,6 +498,7 @@ export function useLaboratory({
     scale: 'Эталон и калибровка',
     metrics: 'Морфометрия области',
     batch: 'Пакетная обработка серии',
+    validation: 'Протокол валидации',
     reject: 'Отклонить кадр',
     print: 'Печатная рамка PDF',
   }
@@ -500,7 +513,7 @@ export function useLaboratory({
       }}
       className={cn(
         'm-auto max-h-[90dvh] w-[min(42rem,94vw)] overflow-y-auto border border-[#3549A6] bg-[#0A0D22] p-0 text-lab-text shadow-[0_24px_70px_rgba(0,0,0,.88),0_0_32px_rgba(53,73,166,.3)] backdrop:bg-[#04050f]/82',
-        page === 'metrics' && 'w-[min(48rem,94vw)]',
+        (page === 'metrics' || page === 'validation') && 'w-[min(50rem,94vw)]',
         page === 'reject' && 'w-[min(28rem,94vw)]',
       )}
     >
@@ -509,6 +522,7 @@ export function useLaboratory({
           {page === 'scale' && <ScanLine className="size-4 text-lab-sky" aria-hidden="true" />}
           {page === 'metrics' && <SlidersHorizontal className="size-4 text-lab-sky" aria-hidden="true" />}
           {page === 'batch' && <Layers className="size-4 text-lab-sky" aria-hidden="true" />}
+          {page === 'validation' && <ListChecks className="size-4 text-lab-sky" aria-hidden="true" />}
           {page === 'print' && <Printer className="size-4 text-lab-sky" aria-hidden="true" />}
           <h2 id="lab-dialog-heading" className="text-base font-semibold text-white">
             {dialogTitle[page]}
@@ -526,7 +540,173 @@ export function useLaboratory({
 
       <div className="flex flex-col gap-5 p-5 text-[13px] leading-relaxed">
         {/* 1. МОРФОМЕТРИЯ */}
-        {current && page === 'metrics' && <Morphometry key={current.id} photo={current} />}
+        {current && page === 'metrics' && (
+          <Morphometry
+            key={current.id}
+            photo={current}
+            onMetaSaved={(patch) => onPatchMeta?.(current.id, patch)}
+          />
+        )}
+
+        {/* 1b. ПРОТОКОЛ ВАЛИДАЦИИ И СРАВНЕНИЕ ОПЕРАТОРОВ */}
+        {page === 'validation' && (
+          <div className="flex flex-col gap-4">
+            {seriesReport ? (
+              <>
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  {renderStatTile('Всего кадров', String(seriesReport.validation.total_images))}
+                  {renderStatTile(
+                    'Покадровая калибровка',
+                    `${fmt(seriesReport.validation.per_frame_pct, 0)}%`,
+                    `${seriesReport.validation.per_frame_calibrated} из ${seriesReport.validation.calibrated_images}`,
+                  )}
+                  {renderStatTile(
+                    'Без правок (<0,5%)',
+                    seriesReport.validation.accepted_unchanged_pct != null
+                      ? `${fmt(seriesReport.validation.accepted_unchanged_pct, 0)}%`
+                      : '—',
+                    seriesReport.validation.auto_measured_images ? `авто-кадров: ${seriesReport.validation.auto_measured_images}` : 'нет авто-записей',
+                  )}
+                  {renderStatTile(
+                    'Медианный Dice',
+                    seriesReport.validation.median_operator_dice != null
+                      ? fmt(seriesReport.validation.median_operator_dice, 3)
+                      : '—',
+                    seriesReport.validation.median_operator_delta_pct != null
+                      ? `правка мед. ${fmt(seriesReport.validation.median_operator_delta_pct, 1)}%`
+                      : 'авто vs оператор',
+                  )}
+                </div>
+
+                {seriesReport.calibration_alerts.map((a, idx) => (
+                  <div key={idx} className="flex items-start gap-2 border border-lab-warn/60 bg-lab-warn/10 px-3 py-2 text-xs text-lab-warn">
+                    <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                    <span>{a.message}</span>
+                  </div>
+                ))}
+              </>
+            ) : (
+              <p className="text-xs text-lab-text/70">Загрузка сводки валидации…</p>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 border-t border-lab-sky/20 pt-3.5">
+              <button
+                type="button"
+                disabled={busy || !recursiveItems.length}
+                onClick={() =>
+                  void run(async () => {
+                    const data = await api.validationReportJson(recursiveItems.map((p) => p.serverId!))
+                    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+                    const url = URL.createObjectURL(blob)
+                    const a = document.createElement('a')
+                    a.href = url
+                    a.download = 'merakadr_validation_report.json'
+                    document.body.appendChild(a)
+                    a.click()
+                    a.remove()
+                    URL.revokeObjectURL(url)
+                  })
+                }
+                className="flex h-8 items-center gap-1.5 border border-lab-sky/45 bg-[#070918] px-3 text-xs font-medium text-white hover:border-lab-blue hover:bg-lab-blue/15 disabled:opacity-40"
+              >
+                <Download className="size-3.5 text-lab-sky" aria-hidden="true" />
+                <span>Скачать JSON этой разметки</span>
+              </button>
+
+              <label className="flex h-8 cursor-pointer items-center gap-1.5 border border-lab-blue bg-lab-blue/22 px-3 text-xs font-semibold text-white hover:bg-lab-blue/35">
+                <ListChecks className="size-3.5 text-lab-sky" aria-hidden="true" />
+                <span>Сравнить с JSON 2-го оператора</span>
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  hidden
+                  onChange={(e) => {
+                    const file = e.target.files?.[0]
+                    e.target.value = ''
+                    if (!file || !recursiveItems.length) return
+                    void run(async () => {
+                      const parsed = JSON.parse(await file.text())
+                      const res = await api.compareOperators(
+                        recursiveItems.map((p) => p.serverId!),
+                        parsed,
+                      )
+                      setOperatorCmp(res)
+                    })
+                  }}
+                />
+              </label>
+
+              <button
+                type="button"
+                disabled={busy || !recursiveItems.length}
+                onClick={() =>
+                  void run(async () => {
+                    const blob = await api.exportXlsx(recursiveItems.map((p) => p.serverId!))
+                    const url = URL.createObjectURL(blob)
+                    const a = document.createElement('a')
+                    a.href = url
+                    a.download = 'merakadr_report.xlsx'
+                    document.body.appendChild(a)
+                    a.click()
+                    a.remove()
+                    URL.revokeObjectURL(url)
+                  })
+                }
+                className="ml-auto flex h-8 items-center gap-1.5 bg-lab-blue px-3 text-xs font-semibold text-white hover:brightness-110 disabled:opacity-40"
+              >
+                <FileDown className="size-3.5" aria-hidden="true" />
+                <span>Excel (.xlsx)</span>
+              </button>
+            </div>
+
+            {operatorCmp && (
+              <div className="flex flex-col gap-3 border border-lab-sky/25 bg-[#070918]/80 p-3.5">
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  {renderStatTile('Совпало кадров', String(operatorCmp.n_matched))}
+                  {renderStatTile(
+                    'ICC(2,1)',
+                    operatorCmp.icc_2_1 != null ? fmt(operatorCmp.icc_2_1, 3) : '—',
+                    'согласие операторов',
+                  )}
+                  {renderStatTile(
+                    'Мед. |расхождение|',
+                    `${fmt(operatorCmp.median_abs_diff_pct, 2)}%`,
+                    `P90: ${fmt(operatorCmp.p90_abs_diff_pct, 2)}%`,
+                  )}
+                  {renderStatTile(
+                    'Блэнд–Альтман',
+                    `${operatorCmp.mean_bias_mm2 > 0 ? '+' : ''}${fmt(operatorCmp.mean_bias_mm2, 1)} мм²`,
+                    `LoA: ${fmt(operatorCmp.loa_low_mm2, 1)}..${fmt(operatorCmp.loa_high_mm2, 1)}`,
+                  )}
+                </div>
+                <div className="max-h-56 overflow-auto border border-lab-sky/20">
+                  <table className="w-full text-left text-[11.5px] tabular-nums">
+                    <thead className="border-b border-lab-sky/20 bg-[#0A0D22] text-[10.5px] text-lab-text/70">
+                      <tr>
+                        <th className="px-2.5 py-1.5 font-medium">Файл</th>
+                        <th className="px-2.5 py-1.5 font-medium">Оп. A, мм²</th>
+                        <th className="px-2.5 py-1.5 font-medium">Оп. B, мм²</th>
+                        <th className="px-2.5 py-1.5 font-medium">Δ, %</th>
+                        <th className="px-2.5 py-1.5 font-medium">Dice</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-lab-sky/12 text-white">
+                      {operatorCmp.rows.map((row) => (
+                        <tr key={row.filename}>
+                          <td className="max-w-52 truncate px-2.5 py-1.5" title={row.filename}>{row.filename}</td>
+                          <td className="px-2.5 py-1.5">{fmt(row.area_a_mm2, 1)}</td>
+                          <td className="px-2.5 py-1.5">{fmt(row.area_b_mm2, 1)}</td>
+                          <td className="px-2.5 py-1.5">{row.diff_pct > 0 ? '+' : ''}{fmt(row.diff_pct, 2)}%</td>
+                          <td className="px-2.5 py-1.5">{row.dice != null ? fmt(row.dice, 3) : '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* 2. ПЕЧАТНАЯ РАМКА PDF */}
         {page === 'print' && (
@@ -1235,4 +1415,14 @@ export function useLaboratory({
     reviewBanner,
     dialog,
   }
+}
+
+function renderStatTile(label: string, value: string, hint?: string) {
+  return (
+    <div className="border border-lab-sky/25 bg-[#070918] px-3 py-2">
+      <div className="text-[10.5px] text-lab-text/65">{label}</div>
+      <div className="mt-0.5 text-base font-semibold text-white tabular-nums">{value}</div>
+      {hint && <div className="text-[10px] text-lab-text/50">{hint}</div>}
+    </div>
+  )
 }

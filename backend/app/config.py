@@ -61,8 +61,10 @@ PERSPECTIVE_WARN_PCT = _env_float("ONESCALE_PERSPECTIVE_WARN_PCT", 4.0)   # по
 DETECT_MAX_SIDE = _env_int("ONESCALE_DETECT_MAX_SIDE", 1600)
 DETECT_MAX_CANDIDATES = _env_int("ONESCALE_DETECT_MAX_CANDIDATES", 5)
 
-# Ограничения на загрузку
-MAX_UPLOAD_MB = _env_float("ONESCALE_MAX_UPLOAD_MB", 1.0)  # сайт сжимает фото, кроме TIFF, до 1 МБ (frontend/src/lib/compress.ts)
+OFFLINE = os.environ.get("ONESCALE_OFFLINE") == "1"
+
+# Ограничения на загрузку (локально не сжимаем фото принудительно до 1 МБ, чтобы сохранять штрихи линейки)
+MAX_UPLOAD_MB = _env_float("ONESCALE_MAX_UPLOAD_MB", 32.0 if OFFLINE else 1.0)
 MAX_IMAGE_PIXELS = _env_int("ONESCALE_MAX_IMAGE_PIXELS", 120_000_000)
 
 # Сколько фото держать в памяти для быстрой работы (на маленьком сервере — меньше)
@@ -85,6 +87,3 @@ MAX_TIFF_DECODED_MB = _env_float("ONESCALE_MAX_TIFF_DECODED_MB", 256)
 
 def upload_limit(filename: str) -> float:
     return MAX_TIFF_MB if Path(filename).suffix.lower() in (".tif", ".tiff") else MAX_UPLOAD_MB
-
-
-OFFLINE = os.environ.get("ONESCALE_OFFLINE") == "1"

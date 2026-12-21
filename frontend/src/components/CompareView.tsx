@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, FileSpreadsheet, Images } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, ArrowRight, FileSpreadsheet, Images, TrendingDown } from 'lucide-react'
 import Workspace, { StageFrame, StageTitle } from '@/components/Workspace'
 import { roundedAreaChange } from '@/lib/areaComparison'
 import { fmt, pickScaleBar } from '@/lib/format'
@@ -12,6 +12,7 @@ type Props = {
   canCompare: boolean
   onMove?: (index: number, dir: -1 | 1) => void
   onSaveCsv?: () => void
+  onSaveXlsx?: () => void
   onSaveFiles?: () => void
 }
 
@@ -77,8 +78,9 @@ function fitScale(sizes: Size[], cw: number, ch: number, maxK: number) {
 
 // Режим «Сравнение»: выбранные фото рядом без пустой левой панели инструментов.
 // «Один масштаб» — одинаково мм/px экрана; «Как снято» — исходный масштаб каждого фото.
-export default function CompareView({ photos, canCompare, onMove, onSaveCsv, onSaveFiles }: Props) {
+export default function CompareView({ photos, canCompare, onMove, onSaveCsv, onSaveXlsx, onSaveFiles }: Props) {
   const [norm, setNorm] = useState(true)
+  const [showChart, setShowChart] = useState(true)
   const boxRef = useRef<HTMLDivElement>(null)
   const [box, setBox] = useState({ w: 0, h: 0 })
 
@@ -237,8 +239,36 @@ export default function CompareView({ photos, canCompare, onMove, onSaveCsv, onS
               )}
             </div>
 
-            {photos.length >= 2 && (onSaveCsv || onSaveFiles) && (
+            {photos.length >= 2 && (onSaveXlsx || onSaveCsv || onSaveFiles) && (
               <div className="flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] font-medium tracking-[.06em]">
+                {photos.some((p) => areas[photos.indexOf(p)] > 0) && (
+                  <button
+                    type="button"
+                    aria-pressed={showChart}
+                    onClick={() => setShowChart((v) => !v)}
+                    title="Показать или скрыть график динамики площади"
+                    className={cn(
+                      'flex h-7 items-center gap-1.5 border px-2.5 transition-colors',
+                      showChart
+                        ? 'border-lab-blue bg-lab-blue/25 text-white'
+                        : 'border-lab-sky/40 bg-transparent text-lab-text hover:border-lab-sky hover:text-white',
+                    )}
+                  >
+                    <TrendingDown className="size-3.5 text-lab-sky" aria-hidden="true" />
+                    ДИНАМИКА
+                  </button>
+                )}
+                {onSaveXlsx && (
+                  <button
+                    type="button"
+                    onClick={onSaveXlsx}
+                    title="Выгрузить отчёт Excel (.xlsx) с графиком и аудитом валидации"
+                    className="flex h-7 items-center gap-1.5 border border-lab-blue bg-lab-blue/22 px-2.5 text-white transition-colors hover:bg-lab-blue/35"
+                  >
+                    <FileSpreadsheet className="size-3.5 text-lab-sky" aria-hidden="true" />
+                    EXCEL
+                  </button>
+                )}
                 {onSaveCsv && (
                   <button
                     type="button"
@@ -264,6 +294,25 @@ export default function CompareView({ photos, canCompare, onMove, onSaveCsv, onS
               </div>
             )}
           </div>
+
+          {(() => {
+            const ppms = items.map((i) => i.ppm)
+            const hasPreset = items.some((i) => i.p.server?.calibration?.reference === 'preset')
+            const ratio = ppms.length >= 2 && Math.min(...ppms) > 0 ? Math.max(...ppms) / Math.min(...ppms) : 1
+            if (!hasPreset || ratio <= 1.1) return null
+            return (
+              <div className="flex shrink-0 items-center gap-2 border border-lab-warn/55 bg-lab-warn/10 px-3 py-1.5 font-mono text-[11px] text-lab-warn">
+                <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  В сравнении есть глобальный пресет масштаба (разброс масштаба {fmt(ratio, 2)}×). Убедитесь, что высота камеры одинакова.
+                </span>
+              </div>
+            )
+          })()}
+
+          {showChart && cards.length >= 2 && cards.some((c) => c.area > 0) && (
+            <DynamicsChart cards={cards} />
+          )}
 
           <div
             ref={boxRef}
@@ -388,5 +437,57 @@ export default function CompareView({ photos, canCompare, onMove, onSaveCsv, onS
         </div>
       </StageFrame>
     </Workspace>
+  )
+}
+
+function DynamicsChart({ cards }: { cards: { p: Photo; area: number; delta: string; n: number }[] }) {
+  const valid = cards.filter((c) => c.area > 0)
+  if (valid.length < 2) return null
+  const W = 720
+  const H = 128
+  const padL = 68
+  const padR = 32
+  const padT = 22
+  const padB = 28
+  const maxY = Math.max(...valid.map((c) => c.area)) * 1.15
+  const minY = Math.max(0, Math.min(...valid.map((c) => c.area)) * 0.75)
+  const spanY = Math.max(1e-3, maxY - minY)
+  const xOf = (idx: number) => padL + (idx / Math.max(1, valid.length - 1)) * (W - padL - padR)
+  const yOf = (val: number) => padT + (1 - (val - minY) / spanY) * (H - padT - padB)
+  const baseArea = valid[0].area
+  const baseY = yOf(baseArea)
+  const poly = valid.map((c, i) => `${xOf(i).toFixed(1)},${yOf(c.area).toFixed(1)}`).join(' ')
+  return (
+    <div className="shrink-0 border border-lab-sky/25 bg-[#0A0D22]/85 px-3 py-2">
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-[116px] w-full overflow-visible font-mono">
+        <line x1={padL} y1={baseY} x2={W - padR} y2={baseY} stroke="#6495ED" strokeOpacity={0.35} strokeDasharray="4 4" strokeWidth={1} />
+        <text x={padL - 22} y={padT + 4} textAnchor="end" fill="rgba(232,236,250,.55)" fontSize={10}>
+          {fmt(maxY, 0)}
+        </text>
+        <text x={padL - 22} y={H - padB} textAnchor="end" fill="rgba(232,236,250,.55)" fontSize={10}>
+          {fmt(minY, 0)}
+        </text>
+        <text x={padL - 22} y={(padT + H - padB) / 2 + 3} textAnchor="end" fill="rgba(232,236,250,.45)" fontSize={9}>
+          мм²
+        </text>
+        <polyline points={poly} fill="none" stroke="#E01E3C" strokeWidth={2.2} strokeLinejoin="round" />
+        {valid.map((c, i) => {
+          const x = xOf(i)
+          const y = yOf(c.area)
+          const lbl = c.p.day != null ? `Д${c.p.day}` : `#${c.n + 1}`
+          return (
+            <g key={c.p.id}>
+              <circle cx={x} cy={y} r={4.5} fill="#070918" stroke="#E01E3C" strokeWidth={2} />
+              <text x={x} y={y - 9} textAnchor="middle" fill="#FFFFFF" fontSize={10.5} fontWeight={600}>
+                {fmt(c.area, 1)}
+              </text>
+              <text x={x} y={H - 8} textAnchor="middle" fill="rgba(232,236,250,.72)" fontSize={10}>
+                {lbl} · {c.delta}
+              </text>
+            </g>
+          )
+        })}
+      </svg>
+    </div>
   )
 }

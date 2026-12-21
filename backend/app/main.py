@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import batches, config, segmentation, service
+from . import batches, config, preclinical, segmentation, service
 from .contour import autocontour
 from .frames import frame_pdf
 from .references import optics
@@ -110,6 +110,7 @@ class CalibrationRequest(BaseModel):
 class MeasurementRequest(BaseModel):
     holes: list[list[Point]] = Field(default_factory=list, max_length=100)
     origin: Literal["manual", "click", "corrected"] = "manual"
+    provenance: Optional[dict] = None
     shape: Literal["polygon", "circle", "ellipse"] = "polygon"
     points: Optional[list[Point]] = Field(None, description="polygon: ≥3 точки; circle: [центр, точка на краю] или 3 точки на окружности")
     ellipse: Optional[dict] = Field(None, description="ellipse: {cx, cy, rx, ry, angle_deg}")
@@ -129,6 +130,9 @@ class ImagePatch(BaseModel):
     group: Optional[str] = Field(None, max_length=100, description="Серия/эксперимент; пустая строка — убрать")
     note: Optional[str] = Field(None, max_length=1000)
     filename: Optional[str] = Field(None, max_length=255)
+    subject: Optional[str] = Field(None, max_length=120, description="Животное / ID серии")
+    day: Optional[float] = Field(None, ge=0, le=3650, description="Сутки наблюдения")
+    clear_day: bool = False
 
 
 class FoldersRequest(BaseModel):
@@ -185,7 +189,7 @@ def _check_ids_access(ids: Optional[list[str]], request: Request) -> None:
 @app.get("/api/health", tags=["Служебное"])
 def health():
     return {"status": "ok", "version": service.VERSION, "images": len(store.list()), "heic_supported": HEIC_SUPPORTED,
-            "default_marker_mm": config.DEFAULT_MARKER_MM}
+            "default_marker_mm": config.DEFAULT_MARKER_MM, "offline": config.OFFLINE, "max_upload_mb": config.MAX_UPLOAD_MB}
 
 
 # ---------------------------------------------------------------- фото
@@ -290,6 +294,12 @@ def patch_image(image_id: str, body: ImagePatch, request: Request):
         if not clean:
             raise bad_input("BAD_FILENAME", "Укажите корректное имя файла")
         fields["filename"] = clean
+    if body.subject is not None:
+        fields["subject"] = body.subject.strip() or None
+    if body.clear_day:
+        fields["day"] = None
+    elif body.day is not None:
+        fields["day"] = float(body.day)
     meta = store.update(image_id, **fields)
     return service.image_view(meta)
 
@@ -324,7 +334,7 @@ def image_preview(image_id: str, request: Request, max_side: int = Query(800, ge
 # ---------------------------------------------------------------- эталон
 
 @app.get("/api/frame.pdf", tags=["Эталон"])
-def print_frame(paper: Literal["A3", "A4", "A5", "Letter"] = "A4", grid: bool = True):
+def print_frame(paper: Literal["A6", "A5", "A4", "A3", "Letter"] = "A4", grid: bool = True):
     return Response(frame_pdf(paper, grid), media_type="application/pdf",
                     headers={"Content-Disposition": f'attachment; filename="MeraKadr-{paper}.pdf"'})
 
@@ -368,7 +378,7 @@ def delete_calibration(image_id: str, request: Request):
 @app.post("/api/images/{image_id}/measurements", tags=["Измерения"], summary="Измерить площадь обводки (и сохранить)")
 def add_measurement(image_id: str, body: MeasurementRequest, request: Request):
     _require_image(image_id, request)
-    return service.add_measurement(store, image_id, body.shape, body.points, body.ellipse, body.label, body.save, body.holes, body.origin)
+    return service.add_measurement(store, image_id, body.shape, body.points, body.ellipse, body.label, body.save, body.holes, body.origin, provenance=body.provenance)
 
 
 @app.get("/api/images/{image_id}/measurements", tags=["Измерения"])
@@ -473,9 +483,70 @@ def export_zip(request: Request,
                     headers={"Content-Disposition": 'attachment; filename="onescale_report.zip"'})
 
 
+@app.get("/api/series", tags=["Серия"], summary="Динамика по животным/сериям, аудит калибровки и сводка валидации")
+def get_series(request: Request,
+               image_ids: Optional[str] = Query(None),
+               group: Optional[str] = None):
+    parsed_ids = _ids(image_ids)
+    _check_ids_access(parsed_ids, request)
+    eff_group, owner_id, public_only = _scope(request, group)
+    return preclinical.series_report(store, parsed_ids, eff_group, owner_id=owner_id, public_only=public_only)
+
+
+@app.get("/api/export.xlsx", tags=["Экспорт"], summary="Отчёт Excel (.xlsx): динамика серий, график, аудит валидации и морфометрия")
+def export_xlsx(request: Request,
+                image_ids: Optional[str] = Query(None),
+                group: Optional[str] = None,
+                tz: Optional[int] = Query(None, ge=-840, le=840)):
+    parsed_ids = _ids(image_ids)
+    _check_ids_access(parsed_ids, request)
+    eff_group, owner_id, public_only = _scope(request, group)
+    data = preclinical.export_xlsx(store, parsed_ids, eff_group, tz, owner_id=owner_id, public_only=public_only)
+    return Response(
+        data,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="merakadr_report.xlsx"'},
+    )
+
+
+@app.get("/api/validation/report.json", tags=["Серия"], summary="JSON-снимок текущей разметки для слепого сравнения операторов")
+def validation_report_json(request: Request,
+                           image_ids: Optional[str] = Query(None),
+                           group: Optional[str] = None):
+    parsed_ids = _ids(image_ids)
+    _check_ids_access(parsed_ids, request)
+    eff_group, owner_id, public_only = _scope(request, group)
+    metas = service._select(store, parsed_ids, eff_group, owner_id=owner_id, public_only=public_only)
+    return {
+        "generated_at": preclinical.now_iso(),
+        "software": f"MeraKadr backend {service.VERSION}",
+        "images": [service.image_view(m) for m in metas],
+    }
+
+
+class ValidationCompareRequest(BaseModel):
+    report_a: Optional[dict | list] = None
+    report_b: dict | list
+    image_ids: Optional[list[str]] = None
+    group: Optional[str] = None
+
+
+@app.post("/api/validation/compare", tags=["Серия"], summary="Сравнить две независимые разметки (ICC(2,1), Блэнд–Альтман, Dice)")
+def validation_compare(body: ValidationCompareRequest, request: Request):
+    if body.report_a is not None:
+        rep_a = body.report_a
+    else:
+        _check_ids_access(body.image_ids, request)
+        eff_group, owner_id, public_only = _scope(request, body.group)
+        metas = service._select(store, body.image_ids, eff_group, owner_id=owner_id, public_only=public_only)
+        rep_a = {"images": [service.image_view(m) for m in metas]}
+    return preclinical.compare_operators(rep_a, body.report_b)
+
+
 class RefineRequest(BaseModel):
     point: Point = Field(min_length=2, max_length=2)
     mode: Literal["new", "add", "subtract"] = "new"
+    strategy: Literal["auto", "color", "boundary"] = "auto"
     current: Optional[list[Point]] = Field(None, max_length=20000)
     holes: list[list[Point]] = Field(default_factory=list, max_length=100)
     box: Optional[list[Point]] = Field(None, min_length=2, max_length=2)

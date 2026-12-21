@@ -9,6 +9,7 @@ export type Batch = {
 }
 export type Region = { points: [number, number][]; holes: [number, number][][] }
 export type RefineMode = 'new' | 'add' | 'subtract'
+export type RefineStrategy = 'auto' | 'color' | 'boundary'
 export type Intensity = { channel: string; min: number; max: number; mean: number; median: number; std: number; raw_int_den: number; int_den?: number }
 
 // Все запросы к бэкенду идут через этот файл. Типы повторяют ответы backend/app/main.py
@@ -16,7 +17,14 @@ export type Intensity = { channel: string; min: number; max: number; mean: numbe
 
 export type ApiWarning = { code: string; message: string }
 
-export type Health = { status: string; version: string; images: number; heic_supported: boolean }
+export type Health = {
+  status: string
+  version: string
+  images: number
+  heic_supported: boolean
+  offline?: boolean
+  max_upload_mb?: number
+}
 
 export type ApiCalibration = {
   reference?: Reference | 'preset'
@@ -45,6 +53,10 @@ export type ApiMeasurement = {
   holes?: [number, number][][]
   intensity?: Intensity[]
   origin?: 'click' | 'series' | 'manual' | 'corrected'
+  provenance?: { algorithm?: string; algorithm_version?: string; confidence?: number; spread_pct?: number }
+  initial_area_mm2?: number | null
+  operator_delta_pct?: number | null
+  operator_dice?: number | null
   gross_area_mm2?: number
   holes_area_mm2?: number
   holes_pct?: number
@@ -73,6 +85,9 @@ export type ApiImage = {
   bit_depth: number
   format: string
   has_more_pages: boolean
+  captured_at?: string | null
+  subject?: string | null
+  day?: number | null
   review?: Review
   folder_path: string
   width: number
@@ -82,6 +97,76 @@ export type ApiImage = {
   detection: { found: boolean; warnings?: ApiWarning[] } | null
   calibration: ApiCalibration | null
   measurements: ApiMeasurement[]
+}
+
+export type SeriesEntry = {
+  image_id: string
+  filename: string
+  subject: string
+  day: number | null
+  day_source: string
+  captured_at: string | null
+  calibration_source: string
+  calibration_label: string
+  px_per_mm: number | null
+  area_mm2: number | null
+  perimeter_mm: number | null
+  pct_of_baseline: number | null
+  change_from_baseline_pct: number | null
+  change_from_prev_pct: number | null
+  initial_area_mm2: number | null
+  operator_delta_pct: number | null
+  operator_dice: number | null
+  confidence: number | null
+  algorithm: string
+  origin: string
+  review_status: string
+  warnings: string[]
+}
+
+export type SeriesReport = {
+  generated_at: string
+  series: { subject: string; count: number; baseline_mm2: number | null; scale_ratio: number; items: SeriesEntry[] }[]
+  calibration_alerts: { subject: string; code: string; message: string }[]
+  validation: {
+    total_images: number
+    calibrated_images: number
+    per_frame_calibrated: number
+    preset_calibrated: number
+    per_frame_pct: number
+    measured_images: number
+    approved_images: number
+    rejected_images: number
+    auto_measured_images: number
+    accepted_unchanged: number
+    accepted_unchanged_pct: number | null
+    median_operator_delta_pct: number | null
+    p90_operator_delta_pct: number | null
+    median_operator_dice: number | null
+  }
+}
+
+export type OperatorComparison = {
+  n_matched: number
+  only_in_a: string[]
+  only_in_b: string[]
+  median_abs_diff_pct: number
+  p90_abs_diff_pct: number
+  mean_bias_mm2: number
+  loa_low_mm2: number
+  loa_high_mm2: number
+  mean_bias_pct: number
+  icc_2_1: number | null
+  median_dice: number | null
+  rows: {
+    filename: string
+    area_a_mm2: number
+    area_b_mm2: number
+    diff_mm2: number
+    diff_pct: number
+    abs_diff_pct: number
+    dice: number | null
+  }[]
 }
 
 type Upload = { images: ApiImage[]; errors: { filename: string; message: string }[] }
@@ -171,6 +256,12 @@ export const api = {
 
   deleteImage: (id: string) => send(`/images/${id}`, { method: 'DELETE' }),
 
+  patchImage: (id: string, patch: { subject?: string; day?: number | null; clear_day?: boolean; note?: string; filename?: string }) =>
+    request<ApiImage>(`/images/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
   detectMarker: (id: string, markerSizeMm?: number) =>
     request<ApiImage>(`/images/${id}/detect`, {
       method: 'POST',
@@ -206,7 +297,22 @@ export const api = {
   addArea: (id: string, area: Area, label: string) =>
     request<ApiMeasurement>(`/images/${id}/measurements`, {
       method: 'POST',
-      body: JSON.stringify({ shape: 'polygon', points: pairs(area.points), holes: area.holes?.map(pairs), origin: area.origin === 'series' ? 'corrected' : area.origin, label }),
+      body: JSON.stringify({
+        shape: 'polygon',
+        points: pairs(area.points),
+        holes: area.holes?.map(pairs),
+        origin: area.origin === 'series' ? 'corrected' : area.origin,
+        provenance: area.provenance
+          ? {
+              algorithm: area.provenance.algorithm,
+              algorithm_version: area.provenance.algorithm_version,
+              confidence: area.provenance.confidence,
+              spread_pct: area.provenance.spread_pct,
+              initial_points: area.provenance.initial_points ? pairs(area.provenance.initial_points) : undefined,
+            }
+          : undefined,
+        label,
+      }),
     }),
 
   updateArea: (id: string, mid: string, area: Area) =>
@@ -234,12 +340,41 @@ export const api = {
   rectify: (id: string) => `/api/images/${id}/standardized?mode=rectify&format=png`,
   frame: (paper: string, grid: boolean) => `/api/frame.pdf?paper=${paper}&grid=${grid}`,
   getImage: (id: string) => request<ApiImage>(`/images/${id}`),
-  refine: (id: string, point: Pt, mode: RefineMode, target: Area | null, tolerance: number, detectHoles: boolean, end?: Pt) =>
-    request<{ regions: Region[]; warnings: ApiWarning[] }>(`/images/${id}/refine`, {
+  refine: (
+    id: string,
+    point: Pt,
+    mode: RefineMode,
+    target: Area | null,
+    tolerance: number,
+    detectHoles: boolean,
+    end?: Pt,
+    strategy: RefineStrategy = 'auto',
+  ) =>
+    request<{ regions: Region[]; warnings: ApiWarning[]; confidence?: number; spread_pct?: number; algorithm?: string }>(
+      `/images/${id}/refine`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          point: [point.x, point.y],
+          mode,
+          strategy,
+          current: target && pairs(target.points),
+          holes: target?.holes?.map(pairs),
+          tolerance,
+          detect_holes: detectHoles,
+          box: end && pairs([point, end]),
+        }),
+      },
+    ),
+  series: (list: string[]) => request<SeriesReport>(`/series?${ids(list)}`),
+  validationReportJson: (list: string[]) => request<Record<string, unknown>>(`/validation/report.json?${ids(list)}`),
+  compareOperators: (list: string[], reportB: unknown) =>
+    request<OperatorComparison>('/validation/compare', {
       method: 'POST',
-      body: JSON.stringify({ point: [point.x, point.y], mode, current: target && pairs(target.points),
-        holes: target?.holes?.map(pairs), tolerance, detect_holes: detectHoles, box: end && pairs([point, end]) }),
+      body: JSON.stringify({ image_ids: list, report_b: reportB }),
     }),
+  exportXlsx: async (list: string[]) =>
+    (await send(`/export.xlsx?${ids(list)}&tz=${-new Date().getTimezoneOffset()}`)).blob(),
   startBatch: (targets: string[], examples: string[], preset?: Optics) =>
     request<{ id: string }>('/batches', { method: 'POST', body: JSON.stringify({ targets, examples, preset }) }),
   batch: (id: string, cancel = false) => request<Batch>(`/batches/${id}`, { method: cancel ? 'DELETE' : 'GET' }),

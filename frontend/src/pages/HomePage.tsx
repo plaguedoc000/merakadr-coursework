@@ -37,6 +37,7 @@ type Patch = Partial<Photo> | ((p: Photo) => Partial<Photo>)
 
 export default function HomePage() {
   const [auth, setAuth] = useState<AuthState | null>(null)
+  const [serverInfo, setServerInfo] = useState<{ offline: boolean; maxUploadMb: number }>({ offline: false, maxUploadMb: 1.0 })
   const [photos, setPhotos] = useState<Photo[]>([])
   const [folders, setFolders] = useState<string[]>([])
   const [searchParams, setSearchParams] = useSearchParams()
@@ -257,6 +258,10 @@ export default function HomePage() {
     if (restored.current) return
     restored.current = true
     api
+      .health()
+      .then((h) => setServerInfo({ offline: !!h.offline, maxUploadMb: h.max_upload_mb ?? 1.0 }))
+      .catch(() => {})
+    api
       .me()
       .then((state) => {
         setAuth(state)
@@ -327,7 +332,7 @@ export default function HomePage() {
           try {
             const {
               images: [image],
-            } = await api.uploadImage(await compressForUpload(images[i].file), currentGroup, photo.folderPath)
+            } = await api.uploadImage(await compressForUpload(images[i].file, serverInfo.maxUploadMb), currentGroup, photo.folderPath)
             if (!image) throw new Error('Сервер не вернул загруженное фото')
             URL.revokeObjectURL(photo.url)
             const ready: Photo = {
@@ -359,7 +364,7 @@ export default function HomePage() {
       if (failed.length) toast.error(`Не удалось загрузить: ${failed.join('; ')}`)
       if (ok) toast.success(ok === 1 ? 'Фото добавлено' : `Добавлено фото: ${ok}`)
     },
-    [updatePhoto, sync, currentFolder, currentGroup, openFolder, removingFolder],
+    [updatePhoto, sync, currentFolder, currentGroup, openFolder, removingFolder, serverInfo.maxUploadMb],
   )
 
   // Вставка фото из буфера обмена
@@ -722,6 +727,7 @@ export default function HomePage() {
       sync.register(photo, links)
       updatePhoto(local.id, photo)
     },
+    onPatchMeta: (id, patch) => updatePhoto(id, patch),
     onReview: (id, review) => updatePhoto(id, { review }),
     open: (p) => {
       if (p.folderPath !== currentFolder) {
@@ -731,6 +737,18 @@ export default function HomePage() {
     },
     onSelectTool: (tool) => setToolRequest((prev) => ({ tool, seq: (prev?.seq ?? 0) + 1 })),
   })
+
+  async function saveXlsx(subset?: Photo[]) {
+    const items = (subset ?? folderPhotos).filter((p) => p.serverId).map((p) => p.serverId!)
+    if (!items.length) return
+    try {
+      await sync.flush()
+      downloadBlob('merakadr_report.xlsx', await api.exportXlsx(items))
+      toast.success('Отчёт Excel (.xlsx) сохранён')
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Не удалось выгрузить Excel')
+    }
+  }
 
   function downloadOriginal() {
     if (!active?.serverId) return
@@ -750,6 +768,7 @@ export default function HomePage() {
         canCompare={comparablePhotos.length >= 2}
         onMove={movePicked}
         onSaveCsv={() => void saveReport(pickedPhotos)}
+        onSaveXlsx={() => void saveXlsx(pickedPhotos)}
         onSaveFiles={() => void saveFiles(pickedPhotos)}
       />
     )
@@ -821,8 +840,11 @@ export default function HomePage() {
         onDownloadOriginal={downloadOriginal}
         onScale={toggleScaleMode}
         onSaveCsv={() => void saveReport()}
+        onSaveXlsx={() => void saveXlsx()}
+        onOpenValidation={() => lab.openPage('validation')}
         onSaveFiles={() => void saveFiles()}
         onSaveZip={() => void saveZip()}
+        offline={serverInfo.offline}
       />
       <Shell panel={panel} hideRail={picking}>
         {view}

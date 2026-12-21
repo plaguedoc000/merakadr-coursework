@@ -159,50 +159,128 @@ def _ticks(gray):
     return np.array(sorted(ticks, key=lambda t: -t[3])[:2500])
 
 
+def _ticks_directional(gray):
+    """Извлекает тонкие штрихи шкалы через 1D направленный black-hat, отделяя их от сплошного края линейки."""
+    all_ticks = []
+    for deg in (0, 45, 90, 135):
+        rad = math.radians(deg)
+        c_ang, s_ang = math.cos(rad), math.sin(rad)
+        kernel = np.zeros((13, 13), np.uint8)
+        for t in range(-6, 7):
+            kernel[int(round(6 + t * s_ang)), int(round(6 + t * c_ang))] = 1
+        bh = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, kernel)
+        thr = max(16.0, float(np.percentile(bh, 98.5)) * 0.45)
+        mask = (bh > thr).astype(np.uint8) * 255
+        contours = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]
+        for contour in contours:
+            x, y, w, h = cv2.boundingRect(contour)
+            if max(w, h) < 8 or max(w, h) > max(gray.shape) * 0.18:
+                continue
+            (cx, cy), (a, b), angle = cv2.minAreaRect(contour)
+            width, length = sorted((a, b))
+            if not (1 <= width <= 14 and 2.2 * width < length < 40 * width and cv2.contourArea(contour) > 0.50 * a * b):
+                continue
+            theta = math.radians(angle + (90 if a > b else 0))
+            ux, uy = math.cos(theta), math.sin(theta)
+            if abs(ux * c_ang + uy * s_ang) < 0.82:
+                continue
+            all_ticks.append([cx, cy, width, length, ux, uy])
+    return np.array(sorted(all_ticks, key=lambda t: -t[3])[:3000], dtype=np.float64) if all_ticks else np.empty((0, 6))
+
+
+def _row_length_periodicity(lengths, indices):
+    def mod_score(m):
+        best_s = 0.0
+        for phase in range(m):
+            hi = lengths[indices % m == phase]
+            lo = lengths[indices % m != phase]
+            if len(hi) >= 2 and len(lo) >= 4:
+                med_lo = max(1.0, float(np.median(lo)))
+                best_s = max(best_s, float((np.median(hi) - med_lo) / med_lo))
+        return best_s
+
+    return {"m5": mod_score(5), "m10": mod_score(10), "m4": mod_score(4), "m8": mod_score(8)}
+
+
+def _rows(ticks, max_rows=6, min_count=8):
+    if len(ticks) < min_count:
+        return []
+    ticks = np.asarray(ticks, dtype=np.float64)
+    ticks = ticks[np.argsort(-ticks[:, 3])[:3500]]
+    used = np.zeros(len(ticks), dtype=bool)
+    found = []
+    for _ in range(max_rows):
+        avail = np.flatnonzero(~used)
+        if len(avail) < min_count:
+            break
+        sub = ticks[avail]
+        best = None
+        best_score = 0
+        for tick in sub:
+            x, y, w, h, dx, dy = tick
+            direction = np.array([dx, dy])
+            normal = np.array([-dy, dx])
+            diff = sub[:, :2] - [x, y]
+            along = diff @ direction
+            cross = diff @ normal
+            use = (
+                (np.abs(cross) < max(6.0, 0.45 * h))
+                & (np.abs(sub[:, 4:] @ direction) > 0.985)
+                & (sub[:, 3] > 0.40 * h)
+                & (sub[:, 3] < 2.2 * h)
+                & (sub[:, 2] > 0.40 * w)
+                & (sub[:, 2] < 2.4 * w)
+            )
+            if use.sum() < max(min_count, best_score):
+                continue
+            idx = np.flatnonzero(use)
+            idx = idx[np.argsort(along[idx])]
+            keep = [idx[0]]
+            for k_i in idx[1:]:
+                if along[k_i] - along[keep[-1]] > max(2.0, 0.7 * w):
+                    keep.append(k_i)
+            idx = np.array(keep)
+            if len(idx) < max(min_count, best_score):
+                continue
+            d = np.diff(along[idx])
+            pitch = float(np.median(d))
+            if not (max(3.5, 1.3 * w) < pitch < max(h * 2.5, 120)):
+                continue
+            splits = np.split(
+                idx, np.flatnonzero((d > 2.35 * pitch) | (np.abs(d / pitch - np.rint(d / pitch)) > 0.24)) + 1
+            )
+            for r_idx in splits:
+                if len(r_idx) < min_count or len(r_idx) <= best_score:
+                    continue
+                p = sub[r_idx, :2]
+                indices = np.r_[0, np.cumsum(np.rint(np.diff(along[r_idx]) / pitch))]
+                step, origin = np.polyfit(indices, p, 1)
+                errors = np.linalg.norm(p - (origin + indices[:, None] * step), axis=1)
+                if np.median(errors) > 0.3 * pitch:
+                    continue
+                best_score = len(r_idx)
+                best = (origin, step, int(indices[-1]), int(best_score), sub[r_idx, 3], indices.astype(int))
+        if best is None:
+            break
+        origin, step, n_steps, count, lengths, indices = best
+        pitch = float(np.linalg.norm(step))
+        direction = step / pitch
+        normal = np.array([-direction[1], direction[0]])
+        diff_all = ticks[:, :2] - origin
+        near = (np.abs(diff_all @ normal) < max(18.0, 1.8 * float(np.median(lengths)))) & (
+            np.abs(ticks[:, 4:] @ direction) > 0.95
+        )
+        used |= near
+        found.append((origin, step, n_steps, count, _row_length_periodicity(lengths, indices)))
+    return found
+
+
 def _row(ticks):
-    if len(ticks) < 8:
-        return
-    best, score = None, 0
-    for tick in ticks:
-        x, y, w, h, dx, dy = tick
-        direction = np.array([dx, dy])
-        normal = np.array([-dy, dx])
-        diff = ticks[:, :2] - [x, y]
-        along = diff @ direction
-        cross = diff @ normal
-        use = (
-            (np.abs(cross) < 0.33 * h)
-            & (np.abs(ticks[:, 4:] @ direction) > 0.985)
-            & (ticks[:, 3] > 0.55 * h)
-            & (ticks[:, 3] < 1.8 * h)
-            & (ticks[:, 2] > 0.45 * w)
-            & (ticks[:, 2] < 2.1 * w)
-        )
-        if use.sum() < max(8, score):
-            continue
-        idx = np.flatnonzero(use)
-        idx = idx[np.argsort(along[idx])]
-        d = np.diff(along[idx])
-        pitch = np.median(d)
-        if not (1.3 * w < pitch < h * 2):
-            continue
-        # Пропуски на длинных сантиметровых делениях допустимы.
-        rows = np.split(
-            idx, np.flatnonzero((d > 2.35 * pitch) | (np.abs(d / pitch - np.rint(d / pitch)) > 0.23)) + 1
-        )
-        for row in rows:
-            if len(row) < 8 or len(row) <= score:
-                continue
-            p = ticks[row, :2]
-            indices = np.r_[0, np.cumsum(np.rint(np.diff(along[row]) / pitch))]
-            line = np.polyfit(indices, p, 1)
-            step, origin = line
-            errors = np.linalg.norm(p - (origin + indices[:, None] * step), axis=1)
-            if np.median(errors) > 0.3 * pitch:
-                continue
-            score = len(row)
-            best = (origin, step, indices[-1], int(score))
-    return best
+    rows = _rows(ticks, max_rows=1, min_count=8)
+    if not rows:
+        return None
+    origin, step, n_steps, count, _ = rows[0]
+    return origin, step, n_steps, count
 
 
 def _division(ocr, crop):
@@ -273,50 +351,136 @@ def _division(ocr, crop):
     return best
 
 
-def ruler(gray):
-    image, s = resize_max(gray, 2200)
-    row = _row(_ticks(image))
-    if row is None:
-        return None
-    origin, step, n, count = row
-    if n < 8:
-        return None
-    # Смотрим подписи с двух сторон ряда и в двух ориентациях.
-    pitch = np.linalg.norm(step)
+def _read_ruler_label(ocr, image, origin, step, n):
+    """Читает подписи с обеих сторон ряда (расширенная полоса 150 px) и в 4 поворотах."""
+    pitch = float(np.linalg.norm(step))
     direction = step / pitch
     norm = np.array([-direction[1], direction[0]])
     scale = 12 / pitch
     label = ""
     division = None
-    with PyTessBaseAPI(path=DATA, lang="eng+rus") as ocr:
-        for sign in (1, -1):
-            start = origin - 4 * step + sign * norm * 2 * pitch
-            M = np.stack((direction, sign * norm)) * scale
-            crop = cv2.warpAffine(
-                image, np.column_stack((M, -M @ start)), (int((n + 8) * 12), 92), borderValue=255
-            )
-            if sign < 0:
-                crop = cv2.flip(crop, 1)
-            division = _division(ocr, crop)
-            if division:
-                label = division[2]
+    strip_w = max(64, int((n + 8) * 12))
+    for sign in (1, -1):
+        start = origin - 4 * step + sign * norm * 1.5 * pitch
+        M = np.stack((direction, sign * norm)) * scale
+        crop = cv2.warpAffine(image, np.column_stack((M, -M @ start)), (strip_w, 150), borderValue=255)
+        if sign < 0:
+            crop = cv2.flip(crop, 1)
+        division = _division(ocr, crop)
+        if division:
+            label = division[2]
+            break
+        # Попробуем верхнюю половину полосы ближе к штрихам и нижнюю дальше от штрихов.
+        for region in (crop, crop[:100], cv2.rotate(crop, cv2.ROTATE_180)):
+            if region.size == 0:
+                continue
+            text = _text(ocr, region, PSM.SPARSE_TEXT)
+            digits = [int(x) for x in re.findall(r"\b\d{1,2}\b", text)]
+            if re.search(r"cm|см|mm|мм", text.lower()) or any(
+                abs(a - b) == 1 for a, b in zip(digits, digits[1:])
+            ):
+                label = " ".join(text.split())[:100]
                 break
-            for region in (crop, cv2.rotate(crop, cv2.ROTATE_180)):
-                text = _text(ocr, region, PSM.SPARSE_TEXT)
-                digits = [int(x) for x in re.findall(r"\b\d{1,2}\b", text)]
-                if re.search(r"cm|см|mm|мм", text.lower()) or any(
-                    abs(a - b) == 1 for a, b in zip(digits, digits[1:])
-                ):
-                    label = " ".join(text.split())[:100]
+        if label:
+            break
+    return division, label
+
+
+def _choose_metric_row(candidates):
+    """Выбирает метрическую шкалу среди параллельных рядов двухсторонней линейки."""
+    if not candidates:
+        return None
+    # Если есть пара почти параллельных рядов с отношением шагов ~1.45..2.75 (например 1/10" или 1/16" к 1 мм),
+    # считаем более мелкий ряд метрическим, если OCR не подтвердил иной шаг на крупном.
+    best = None
+    best_score = -1e9
+    for i, c in enumerate(candidates):
+        origin, step, n, count, period, div, lbl, is_dir = c
+        pitch = float(np.linalg.norm(step))
+        direction = step / pitch
+        metric_hint = max(period["m5"], period["m10"])
+        imperial_hint = max(period["m4"], period["m8"])
+        score = count * 1.0 + (15.0 if metric_hint > imperial_hint + 0.15 and metric_hint > 0.25 else 0.0)
+        if div and div[1] in (5, 10, 20):
+            score += 40.0 + div[0] * 5.0
+        elif div and div[1] in (8, 16):
+            score -= 10.0
+        elif imperial_hint > metric_hint + 0.15 and imperial_hint > 0.25:
+            score -= 18.0
+        if not is_dir:
+            score += 6.0
+        for j, other in enumerate(candidates):
+            if i == j:
+                continue
+            op = float(np.linalg.norm(other[1]))
+            od = other[1] / op
+            if abs(float(direction @ od)) > 0.95:
+                ratio = max(pitch, op) / max(1e-6, min(pitch, op))
+                if 1.45 <= ratio <= 2.75:
+                    if pitch < op:
+                        score += 25.0
+                    elif not (div and div[1] in (5, 10, 20)):
+                        score -= 25.0
+        if score > best_score:
+            best_score = score
+            best = c
+    return best
+
+
+def ruler(gray):
+    image, s = resize_max(gray, 2200)
+    rows_std = [(r, False) for r in _rows(_ticks(image), max_rows=3, min_count=8)]
+    rows_dir = [(r, True) for r in _rows(_ticks_directional(image), max_rows=6, min_count=10)]
+    merged = []
+    for (origin, step, n, count, period), is_dir in rows_std + rows_dir:
+        if n < 8:
+            continue
+        pitch = float(np.linalg.norm(step))
+        direction = step / pitch
+        # Дедупликация совпадающих рядов из двух детекторов (берём ряд с большим числом штрихов).
+        dup_idx = None
+        for idx, (mo, ms, mn, mc, _, _) in enumerate(merged):
+            mp = float(np.linalg.norm(ms))
+            md = ms / mp
+            normal = np.array([-md[1], md[0]])
+            if abs(float(direction @ md)) > 0.97 and abs(float((origin - mo) @ normal)) < 1.5 * max(pitch, mp):
+                if 0.88 <= pitch / mp <= 1.12:
+                    dup_idx = idx
                     break
-            if label:
-                break
-    # Деления между последовательными числами. Без явной единицы считаем
-    # метрическую шкалу с сантиметровыми метками и просим проверить шаг.
-    unit = 10 / division[1] if division and division[1] in (5, 10, 20) else 1.0
+        if dup_idx is not None:
+            if count > merged[dup_idx][3]:
+                merged[dup_idx] = (origin, step, n, count, period, is_dir)
+        else:
+            merged.append((origin, step, n, count, period, is_dir))
+    if not merged:
+        return None
+    candidates = []
+    with PyTessBaseAPI(path=DATA, lang="eng+rus") as ocr:
+        for origin, step, n, count, period, is_dir in merged:
+            div, lbl = _read_ruler_label(ocr, image, origin, step, n)
+            if is_dir and not div and not lbl and max(period["m5"], period["m10"], period["m4"], period["m8"]) < 0.18:
+                continue
+            candidates.append((origin, step, n, count, period, div, lbl, is_dir))
+    chosen = _choose_metric_row(candidates)
+    if chosen is None:
+        return None
+    origin, step, n, count, _, division, label, _ = chosen
+    pitch = float(np.linalg.norm(step))
+    imperial = False
+    if division and division[1] in (5, 10, 20):
+        unit = 10.0 / division[1]
+    elif division and division[1] in (8, 16):
+        unit = 25.4 / division[1]
+        imperial = True
+    else:
+        unit = 1.0
     cal = _calibrate("ruler", np.stack((origin, origin + n * step)) / s, float(n * unit), label)
     cal.update(ticks=count, pitch_mm=unit, pitch_px=float(pitch / s), steps=int(n))
-    if not label:
+    if imperial:
+        cal["warnings"].append(
+            dict(code="IMPERIAL_SCALE", message="Распознана дюймовая шкала (переведено в мм). Проверьте единицы линейки.")
+        )
+    elif not label:
         cal["warnings"].append(
             dict(code="UNREADABLE_TICKS", message="Цифры не распознаны. Проверьте предполагаемый шаг 1 мм.")
         )
@@ -334,7 +498,10 @@ def optics(meta, name, ppm, width, height):
     cal = build_segment_calibration(seg, span / ppm)
     cal.update(reference="preset", label=name)
     cal["warnings"] = [
-        dict(code="FIXED_SETUP", message="Пресет оптики. Сохраните увеличение, дистанцию и разрешение съёмки.")
+        dict(
+            code="FIXED_SETUP",
+            message="Общий масштаб / пресет оптики: убедитесь, что дистанция съёмки совпадает с опорным кадром, иначе площадь исказится.",
+        )
     ]
     return cal
 

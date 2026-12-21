@@ -10,6 +10,8 @@ from datetime import datetime, timedelta, timezone
 
 import numpy as np
 
+from shapely import Polygon, get_parts, make_valid
+
 from . import config
 from .detection import detect_marker, to_gray
 from .errors import AppError, bad_input, not_found
@@ -49,15 +51,46 @@ def _image_urls(image_id: str) -> dict:
     }
 
 
+def _dice(poly_a: Polygon, poly_b: Polygon) -> float | None:
+    try:
+        a = poly_a if poly_a.is_valid else make_valid(poly_a)
+        b = poly_b if poly_b.is_valid else make_valid(poly_b)
+        denom = float(a.area + b.area)
+        if denom <= 0:
+            return None
+        return float(2.0 * a.intersection(b).area / denom)
+    except Exception:
+        return None
+
+
 def measurement_view(meta: dict, rec: dict) -> dict:
     poly, _ = shape_to_polygon(rec["shape"], rec.get("points"), rec.get("ellipse"))
-    view = {k: v for k, v in rec.items()}
+    view = {k: v for k, v in rec.items() if k != "initial_points"}
     cal = meta.get("calibration")
     if cal:
         view.update(measure(cal, poly, rec.get("holes", [])))
         if rec.get("intensity"):
             view["intensity"] = [dict(ch, int_den=ch["mean"] * view["area_mm2"]) for ch in rec["intensity"]]
         view["calibrated"] = True
+        init_pts = rec.get("initial_points")
+        if init_pts and len(init_pts) >= 3:
+            try:
+                init_poly = np.asarray(init_pts, dtype=np.float64)
+                init_meas = measure(cal, init_poly, [])
+                init_area = init_meas.get("area_mm2")
+                view["initial_area_mm2"] = round(init_area, 3) if init_area is not None else None
+                if init_area and init_area > 0 and view.get("area_mm2") is not None:
+                    view["operator_delta_pct"] = round((view["area_mm2"] - init_area) / init_area * 100.0, 2)
+                dice = _dice(Polygon(init_poly), Polygon(poly))
+                view["operator_dice"] = round(dice, 4) if dice is not None else None
+            except Exception:
+                view["initial_area_mm2"] = None
+                view["operator_delta_pct"] = None
+                view["operator_dice"] = None
+        elif rec.get("origin") in ("click", "series"):
+            view["initial_area_mm2"] = view.get("area_mm2")
+            view["operator_delta_pct"] = 0.0
+            view["operator_dice"] = 1.0
     else:
         view.update({
             "area_mm2": None, "area_cm2": None, "perimeter_mm": None, "uncertainty_pct": None,
@@ -101,6 +134,9 @@ def image_view(meta: dict, with_measurements: bool = True) -> dict:
         "has_more_pages": meta.get("has_more_pages", False),
         "review": meta.get("review"),
         "rotated_by_exif": meta["rotated_by_exif"],
+        "captured_at": meta.get("captured_at"),
+        "subject": meta.get("subject"),
+        "day": meta.get("day"),
         "created_at": meta["created_at"],
         "group": meta.get("group"),
         "folder_path": meta.get("folder_path", ""),
@@ -237,11 +273,36 @@ def reset_calibration(store: Store, image_id: str) -> dict:
 
 # ---------------------------------------------------------------- измерения
 
-def _make_record(shape: str, points, ellipse, label: str | None, holes=None, origin="manual") -> dict:
+def _clean_provenance(provenance: dict | None, fallback_points=None) -> tuple[dict | None, list | None]:
+    if not provenance and fallback_points is None:
+        return None, None
+    prov = None
+    init_pts = None
+    if isinstance(provenance, dict):
+        prov = {
+            k: provenance[k]
+            for k in ("algorithm", "algorithm_version", "confidence", "spread_pct")
+            if provenance.get(k) is not None
+        } or None
+        raw_pts = provenance.get("initial_points")
+        if isinstance(raw_pts, list) and len(raw_pts) >= 3:
+            init_pts = [[float(p[0]), float(p[1])] for p in raw_pts[:20000]]
+    if init_pts is None and fallback_points is not None:
+        init_pts = np.asarray(fallback_points, dtype=np.float64).round(2).tolist()
+    return prov, init_pts
+
+
+def _make_record(shape: str, points, ellipse, label: str | None, holes=None, origin="manual",
+                 provenance: dict | None = None) -> dict:
     poly, spec = shape_to_polygon(shape, points, ellipse)
     rec = {"id": new_id(), "label": (label or "").strip() or None, "created_at": now_iso()}
     rec.update(spec, holes=validate_rings(poly, holes), origin=origin)
     rec["manual"] = origin in ("manual", "corrected")
+    prov, init_pts = _clean_provenance(provenance, poly if origin in ("click", "series") else None)
+    if prov:
+        rec["provenance"] = prov
+    if init_pts:
+        rec["initial_points"] = init_pts
     return rec
 
 
@@ -252,8 +313,9 @@ def _statistics(store, meta, rec, poly):
 
 
 def add_measurement(store: Store, image_id: str, shape: str, points=None, ellipse=None,
-                    label: str | None = None, save: bool = True, holes=None, origin="manual") -> dict:
-    rec = _make_record(shape, points, ellipse, label, holes, origin)
+                    label: str | None = None, save: bool = True, holes=None, origin="manual",
+                    provenance: dict | None = None) -> dict:
+    rec = _make_record(shape, points, ellipse, label, holes, origin, provenance=provenance)
     poly, _ = shape_to_polygon(rec["shape"], rec.get("points"), rec.get("ellipse"))
     meta = store.get(image_id)
     _check_inside(meta, poly, "points")
@@ -293,6 +355,13 @@ def update_measurement(store: Store, image_id: str, mid: str, **changes) -> dict
                                r.get("label"), changes.get("holes") if changes.get("holes") is not None else r.get("holes"),
                                "corrected")
             new["id"], new["created_at"] = r["id"], r["created_at"]
+            if r.get("provenance"):
+                new["provenance"] = r["provenance"]
+            if r.get("initial_points"):
+                new["initial_points"] = r["initial_points"]
+            elif r.get("origin") in ("click", "series"):
+                old_poly, _ = shape_to_polygon(r["shape"], r.get("points"), r.get("ellipse"))
+                new["initial_points"] = np.asarray(old_poly, dtype=np.float64).round(2).tolist()
             poly, _ = shape_to_polygon(new["shape"], new.get("points"), new.get("ellipse"))
             _check_inside(m, poly, "points")
             _statistics(store, m, new, poly)
@@ -452,7 +521,11 @@ EXTRA_COLUMNS = [
     ("ellipse_major_mm", "Большая ось, мм"), ("ellipse_minor_mm", "Малая ось, мм"),
     ("ellipse_angle_deg", "Угол эллипса, °"), ("aspect_ratio", "Отношение осей"),
     ("circularity", "Циркулярность"), ("roundness", "Округлость"), ("solidity", "Солидность"),
-    ("calibration", "Эталон"), ("origin", "Способ выделения"), ("review", "Проверка"),
+    ("calibration", "Эталон"), ("origin", "Способ выделения"),
+    ("algorithm", "Алгоритм"), ("confidence", "Уверенность"),
+    ("initial_area_mm2", "Авто-площадь, мм²"), ("operator_delta_pct", "Правка оператора, %"),
+    ("operator_dice", "Dice авто/оператор"),
+    ("review", "Проверка"),
     ("reason", "Причина отклонения"), ("warnings", "Замечания"),
 ]
 
@@ -476,8 +549,11 @@ def export_rows(store: Store, image_ids: list[str] | None = None, group: str | N
         for r in m.get("measurements", []):
             v = measurement_view(m, r)
             warns = (cal or {}).get("warnings", []) + v.get("warnings", [])
+            prov = r.get("provenance") or {}
             rows.append({
                 **{key: v.get(key) for key, _ in EXTRA_COLUMNS},
+                "algorithm": prov.get("algorithm") or "",
+                "confidence": prov.get("confidence"),
                 "intensity": v.get("intensity", []),
                 "review": (m.get("review") or {}).get("status", ""),
                 "reason": (m.get("review") or {}).get("reason", ""),

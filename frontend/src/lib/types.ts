@@ -14,13 +14,33 @@ export type Warning = { code: string; message: string }
 export type ServerScale = { calibration?: ApiCalibration; sig: string; pxPerMm: number; uncertaintyPct: number; warnings: Warning[] }
 export type ServerArea = { metrics?: ApiMeasurement; sig: string; areaMm2: number; perimeterMm: number; uncertaintyPct: number; warnings: Warning[] }
 
-export type Area = { holes?: Pt[][]; origin?: ApiMeasurement['origin']; intensity?: ApiMeasurement['intensity']; id: string; points: Pt[]; closed: boolean; server?: ServerArea | null }
+export type Provenance = {
+  algorithm?: string
+  algorithm_version?: string
+  confidence?: number
+  spread_pct?: number
+  initial_points?: Pt[]
+}
+
+export type Area = {
+  holes?: Pt[][]
+  origin?: ApiMeasurement['origin']
+  intensity?: ApiMeasurement['intensity']
+  provenance?: Provenance
+  id: string
+  points: Pt[]
+  closed: boolean
+  server?: ServerArea | null
+}
 
 export type Photo = {
   id: string
   format?: string
   bitDepth?: number
   morePages?: boolean
+  capturedAt?: string | null
+  subject?: string | null
+  day?: number | null
   review?: Review | null
   serverId: string | null // id фото на бэкенде, пока фото загружается — null
   name: string

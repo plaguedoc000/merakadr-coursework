@@ -195,9 +195,40 @@ def _auto_holes(data, poly, s):
     return poly
 
 
-def refine(store, meta, point, mode, current, holes, box, tolerance, detect_holes):
+def refine(store, meta, point, mode, current, holes, box, tolerance, detect_holes, strategy="auto"):
     if mode != "new" and not current:
         raise bad_input("NO_SELECTION", "Сначала выделите область для уточнения")
+    if strategy == "boundary":
+        from .boundary import find_boundary
+
+        res = find_boundary(store.load_bgr(meta["id"]), point, box=box, tolerance=tolerance)
+        poly = Polygon(res["points"])
+        if not poly.is_valid:
+            poly = max(_polygons(poly), key=lambda p: p.area, default=None)
+        if not poly:
+            raise bad_input("NOTHING_FOUND", "Не удалось построить замкнутый контур. Попробуйте рамку или ручную обводку.")
+        if mode != "new":
+            from .morphometry import validate_rings
+
+            outer = to_points(current, min_points=3)
+            base = Polygon(outer)
+            if not base.is_valid:
+                raise bad_input("BAD_POINTS", "Проверьте границы области")
+            for ring in validate_rings(outer, holes):
+                base = base.symmetric_difference(Polygon(ring))
+            if mode == "subtract" and not poly.intersects(base):
+                raise bad_input("OUTSIDE_ROI", "Щёлкните по лишнему фрагменту внутри выделения")
+            poly = base.difference(poly) if mode == "subtract" else base.union(poly)
+        regions = [_region(p) for p in _polygons(set_precision(poly, 0.001))]
+        if not regions:
+            raise bad_input("EMPTY_SELECTION", "Поправка удалит весь объект. Уменьшите допуск.")
+        return dict(
+            regions=regions,
+            warnings=res["warnings"],
+            confidence=res["confidence"],
+            spread_pct=res["spread_pct"],
+            algorithm=res["algorithm"],
+        )
     data, s = _features(store, meta)
     h, w = data.shape[:2]
     x0, y0 = to_points([point], name="point")[0]

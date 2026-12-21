@@ -12,6 +12,7 @@ type Drag =
   | { kind: 'corner'; index: number }
   | { kind: 'marker'; start: Pt; orig: Quad }
   | { kind: 'point'; areaId: string; index: number; orig: Pt[]; prevIdx?: number; nextIdx?: number }
+  | { kind: 'brush'; areaId: string; last: Pt; orig: Pt[]; current: Pt[] }
   | { kind: 'tap'; start?: Pt; x: number; y: number; shift: boolean; touch: boolean }
   | { kind: 'ruler'; a: Pt }
   | { kind: 'segment'; end: 'a' | 'b' }
@@ -33,6 +34,7 @@ type Props = {
   draft: Pt[]
   selectedId: string | null
   addMode?: boolean
+  brushRadiusPx?: number | null
   ruler: Line | null
   onDragStart: () => void
   onMarkerChange: (q: Quad) => void
@@ -122,6 +124,36 @@ function nearestEdge(points: Pt[], p: Pt): { index: number; dist: number; proj: 
   return best
 }
 
+// Доуплотняем рёбра длиннее maxLen внутри зоны влияния кисти, чтобы край гнулся мягко
+function subdivideNear(points: Pt[], center: Pt, radius: number, maxLen: number): Pt[] {
+  const out: Pt[] = []
+  const reach = radius * 1.35
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i]
+    const b = points[(i + 1) % points.length]
+    out.push(a)
+    const segLen = Math.hypot(b.x - a.x, b.y - a.y)
+    if (segLen > maxLen && (Math.hypot(a.x - center.x, a.y - center.y) < reach || Math.hypot(b.x - center.x, b.y - center.y) < reach)) {
+      const steps = Math.min(16, Math.ceil(segLen / maxLen))
+      for (let t = 1; t < steps; t++) {
+        out.push({ x: a.x + ((b.x - a.x) * t) / steps, y: a.y + ((b.y - a.y) * t) / steps })
+      }
+    }
+  }
+  return out
+}
+
+// Плавное смещение участка границы кистью: косинусное затухание cos²(π·d/(2R))
+function brushDeform(points: Pt[], center: Pt, dx: number, dy: number, radius: number, W: number, H: number): Pt[] {
+  const dense = subdivideNear(points, center, radius, Math.max(4, radius / 3))
+  return dense.map((p) => {
+    const d = Math.hypot(p.x - center.x, p.y - center.y)
+    if (d >= radius) return p
+    const w = Math.cos((Math.PI * d) / (2 * radius)) ** 2
+    return { x: clamp(p.x + dx * w, 0, W), y: clamp(p.y + dy * w, 0, H) }
+  })
+}
+
 export default function ImageStage({
   photo,
   tool,
@@ -132,6 +164,7 @@ export default function ImageStage({
   draft,
   selectedId,
   addMode = false,
+  brushRadiusPx = null,
   ruler,
   onDragStart,
   onMarkerChange,
@@ -353,6 +386,18 @@ export default function ImageStage({
     const p = toImage(e)
     setTouch(e.pointerType !== 'mouse')
     setMouse(p)
+    if (tool === 'area' && !draft.length && brushRadiusPx && selectedId) {
+      const target = photo.areas.find((a) => a.id === selectedId && a.closed)
+      if (target) {
+        e.stopPropagation()
+        onDragStart()
+        const radImg = brushRadiusPx * k
+        const deformed = brushDeform(target.points, p, 0, 0, radImg, W, H)
+        onMovePoint(target.id, 0, deformed[0], deformed)
+        start(e, { kind: 'brush', areaId: target.id, last: p, orig: deformed, current: deformed })
+        return
+      }
+    }
     if (tool === 'marker') {
       e.stopPropagation()
       if (!marker || segment) {
@@ -389,6 +434,15 @@ export default function ImageStage({
     } else if (d.kind === 'point') {
       const nextPoints = smoothDragPoints(d.orig, d.index, d.prevIdx, d.nextIdx, p, W, H)
       onMovePoint(d.areaId, d.index, p, nextPoints)
+    } else if (d.kind === 'brush' && brushRadiusPx) {
+      const dx = p.x - d.last.x
+      const dy = p.y - d.last.y
+      if (Math.hypot(dx, dy) >= 0.5) {
+        const nextPoints = brushDeform(d.current, d.last, dx, dy, brushRadiusPx * k, W, H)
+        d.current = nextPoints
+        d.last = p
+        onMovePoint(d.areaId, 0, nextPoints[0], nextPoints)
+      }
     } else if (d.kind === 'ruler') {
       onRuler({ a: d.a, b: p })
     }
@@ -427,6 +481,20 @@ export default function ImageStage({
         {box && mouse && <rect x={Math.min(box.x, mouse.x)} y={Math.min(box.y, mouse.y)}
           width={Math.abs(mouse.x-box.x)} height={Math.abs(mouse.y-box.y)} pointerEvents="none"
           fill="rgba(81,112,255,.1)" stroke="#5170ff" strokeWidth={2*u} strokeDasharray={6*u} />}
+        {interactive && tool === 'area' && !draft.length && brushRadiusPx && selectedId && mouse && (
+          <circle
+            cx={mouse.x}
+            cy={mouse.y}
+            r={brushRadiusPx * u}
+            fill="rgba(224,30,60,.10)"
+            stroke="#fff"
+            strokeOpacity={0.85}
+            strokeWidth={1.5}
+            strokeDasharray="4 3"
+            vectorEffect="non-scaling-stroke"
+            pointerEvents="none"
+          />
+        )}
         {photo.areas.map((area) => {
           if (!area.closed) return null
           const selected = area.id === selectedId
@@ -575,6 +643,7 @@ export default function ImageStage({
         {interactive &&
           tool === 'area' &&
           !draft.length &&
+          !brushRadiusPx &&
           !spaceDown &&
           photo.areas
             .filter((area) => area.id === selectedId)

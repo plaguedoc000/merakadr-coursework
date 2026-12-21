@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Check, Copy } from 'lucide-react'
 import { toast } from 'sonner'
+import { api } from '@/lib/api'
 import type { Photo } from '@/lib/types'
 import { areaOf } from '@/lib/measure'
 import { fmt, units, displayUnit } from '@/lib/format'
@@ -15,13 +16,39 @@ const ORIGIN_LABELS = {
   series: 'Из серии',
 } as const
 
-export function Morphometry({ photo }: { photo: Photo }) {
+export function Morphometry({ photo, onMetaSaved }: { photo: Photo; onMetaSaved?: (patch: { subject?: string | null; day?: number | null }) => void }) {
   const [unit, setUnit] = useState<keyof typeof units>(displayUnit(photo.segment?.mm))
   const [copied, setCopied] = useState(false)
+  const [subjectDraft, setSubjectDraft] = useState(photo.subject ?? '')
+  const [dayDraft, setDayDraft] = useState(photo.day != null ? String(photo.day) : '')
+  const [savingMeta, setSavingMeta] = useState(false)
   const k = units[unit]
   const length = (v?: number | null) => (v == null ? '—' : `${fmt(v / k, 2)} ${unit}`)
   const area = (v?: number | null) => (v == null ? '—' : `${fmt(v / k ** 2, 2)} ${unit}²`)
   const num = (v?: number | null, digits = 3) => (v == null ? '—' : fmt(v, digits))
+
+  async function saveMeta() {
+    if (!photo.serverId || savingMeta) return
+    setSavingMeta(true)
+    try {
+      const parsedDay = dayDraft.trim() === '' ? null : Number(dayDraft.replace(',', '.'))
+      if (parsedDay !== null && (!Number.isFinite(parsedDay) || parsedDay < 0 || parsedDay > 3650)) {
+        toast.error('Сутки должны быть числом от 0 до 3650')
+        return
+      }
+      const img = await api.patchImage(photo.serverId, {
+        subject: subjectDraft.trim(),
+        day: parsedDay ?? undefined,
+        clear_day: parsedDay === null,
+      })
+      onMetaSaved?.({ subject: img.subject ?? null, day: img.day ?? null })
+      toast.success('Данные серии сохранены')
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Не удалось сохранить метаданные')
+    } finally {
+      setSavingMeta(false)
+    }
+  }
 
   function copyTable() {
     const lines: string[] = []
@@ -120,6 +147,43 @@ export function Morphometry({ photo }: { photo: Photo }) {
         </div>
       )}
 
+      {photo.serverId && (
+        <div className="flex flex-wrap items-end gap-2 border border-lab-sky/20 bg-[#070918]/75 px-3 py-2.5 text-xs">
+          <label className="flex min-w-36 flex-1 flex-col gap-1 text-[10.5px] text-lab-text/65">
+            <span>Животное / серия</span>
+            <input
+              value={subjectDraft}
+              onChange={(e) => setSubjectDraft(e.target.value)}
+              placeholder={photo.folderPath || 'напр. Самец №1 (К)'}
+              className="h-7 border border-lab-sky/35 bg-[#0A0D22] px-2 text-xs text-white outline-none focus:border-lab-blue"
+            />
+          </label>
+          <label className="flex w-24 flex-col gap-1 text-[10.5px] text-lab-text/65">
+            <span>Сутки</span>
+            <input
+              value={dayDraft}
+              onChange={(e) => setDayDraft(e.target.value)}
+              inputMode="decimal"
+              placeholder="0, 7, 14..."
+              className="h-7 border border-lab-sky/35 bg-[#0A0D22] px-2 text-xs text-white outline-none tabular-nums focus:border-lab-blue"
+            />
+          </label>
+          <button
+            type="button"
+            disabled={savingMeta}
+            onClick={() => void saveMeta()}
+            className="h-7 border border-lab-blue bg-lab-blue/25 px-3 text-[11px] font-semibold text-white hover:bg-lab-blue/40 disabled:opacity-45"
+          >
+            Сохранить
+          </button>
+          {photo.capturedAt && (
+            <span className="w-full text-[10.5px] text-lab-text/55 tabular-nums">
+              EXIF дата съёмки: {photo.capturedAt.replace('T', ' ')}
+            </span>
+          )}
+        </div>
+      )}
+
       {!photo.marker && (
         <div className="border border-lab-warn/50 bg-lab-warn/10 px-3 py-2 text-xs text-lab-warn">
           Масштаб не задан. Физические размеры появятся сразу после указания эталона; исходный сигнал TIFF доступен уже сейчас.
@@ -197,6 +261,23 @@ export function Morphometry({ photo }: { photo: Photo }) {
                       ['Солидность', num(m.solidity, 3)],
                     ]}
                   />
+
+                  {(m.provenance?.algorithm || m.initial_area_mm2 != null || m.operator_delta_pct != null) && (
+                    <div className="sm:col-span-2">
+                      <MetricGroup
+                        title="Валидация контура (авто vs оператор)"
+                        rows={[
+                          ...(m.provenance?.algorithm ? ([['Алгоритм', m.provenance.algorithm]] as [string, string][]) : []),
+                          ...(m.provenance?.confidence != null ? ([['Уверенность алгоритма', `${fmt(m.provenance.confidence * 100, 0)}%`]] as [string, string][]) : []),
+                          ...(m.initial_area_mm2 != null ? ([['Исходная авто-площадь', area(m.initial_area_mm2)]] as [string, string][]) : []),
+                          ...(m.operator_delta_pct != null
+                            ? ([['Правка оператора', `${m.operator_delta_pct > 0 ? '+' : ''}${fmt(m.operator_delta_pct, 2)}%`]] as [string, string][])
+                            : []),
+                          ...(m.operator_dice != null ? ([['Совпадение Dice', num(m.operator_dice, 3)]] as [string, string][]) : []),
+                        ]}
+                      />
+                    </div>
+                  )}
                 </div>
               ) : (
                 <p className="text-xs text-lab-text/65">Расчёт точных параметров на сервере…</p>

@@ -114,7 +114,7 @@ class Store:
         with self._lock:
             paths = set(self._folders.get(group, []))
             for meta in self._meta.values():
-                if meta.get("group") == group:
+                if meta.get("group") == group or (config.OFFLINE and meta.get("owner_id") is None):
                     paths.update(folder_ancestors(meta.get("folder_path", "")))
             return sorted(paths)
 
@@ -233,6 +233,8 @@ class Store:
                 "owner_id": owner_id,
                 "group": group or None,
                 "folder_path": folder_path,
+                "subject": None,
+                "day": None,
                 "note": None,
                 "detection": None,
                 "calibration": None,
@@ -271,7 +273,7 @@ class Store:
                     continue
                 if public_only and m.get("owner_id") is not None:
                     continue
-                if group and m.get("group") != group:
+                if group and not (config.OFFLINE and m.get("owner_id") is None) and m.get("group") != group:
                     continue
                 items.append(copy.deepcopy(m))
         return sorted(items, key=lambda m: m["created_at"])

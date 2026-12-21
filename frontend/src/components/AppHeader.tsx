@@ -18,8 +18,11 @@ type Props = AuthControlProps & {
   onDownloadOriginal?: () => void
   onScale: () => void
   onSaveCsv: () => void
+  onSaveXlsx?: () => void
+  onOpenValidation?: () => void
   onSaveFiles: () => void
   onSaveZip: () => void
+  offline?: boolean
 }
 
 // Шапка: логотип, меню «Сохранить», «Серия», «Масштабирование» и вход в аккаунт.
@@ -42,8 +45,11 @@ export default function AppHeader({
   onDownloadOriginal,
   onScale,
   onSaveCsv,
+  onSaveXlsx,
+  onOpenValidation,
   onSaveFiles,
   onSaveZip,
+  offline = false,
 }: Props) {
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
@@ -124,6 +130,22 @@ export default function AppHeader({
             >
               {hasPhotos && (
                 <>
+                  {onSaveXlsx && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => choose(onSaveXlsx)}
+                      className="flex w-full items-start gap-2.5 border-b border-lab-sky/15 bg-lab-blue/10 px-3 py-2.5 text-left transition-colors outline-none hover:bg-lab-blue/22 focus-visible:bg-lab-blue/25"
+                    >
+                      <FileSpreadsheet className="mt-0.5 size-4 shrink-0 text-lab-sky" aria-hidden="true" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-xs font-semibold tracking-[.06em] text-white">ОТЧЁТ EXCEL (.XLSX)</span>
+                        <span className="block text-[11px] leading-snug font-normal tracking-normal text-lab-text/70">
+                          Динамика серий, график и лист валидации
+                        </span>
+                      </span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     role="menuitem"
@@ -189,6 +211,23 @@ export default function AppHeader({
                 </button>
               )}
 
+              {hasPhotos && onOpenValidation && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => choose(onOpenValidation)}
+                  className="flex w-full items-start gap-2.5 border-t border-lab-sky/15 px-3 py-2.5 text-left transition-colors outline-none hover:bg-lab-blue/18 focus-visible:bg-lab-blue/20"
+                >
+                  <Layers className="mt-0.5 size-4 shrink-0 text-lab-sky" aria-hidden="true" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-xs font-semibold tracking-[.06em] text-white">ПРОТОКОЛ ВАЛИДАЦИИ</span>
+                    <span className="block text-[11px] leading-snug font-normal tracking-normal text-lab-text/65">
+                      Аудит правок, ICC(2,1) и сравнение операторов
+                    </span>
+                  </span>
+                </button>
+              )}
+
               {onOpenPrintFrame && (
                 <button
                   type="button"
@@ -233,7 +272,16 @@ export default function AppHeader({
           )}
         </button>
 
-        <AuthButton auth={auth} syncing={syncing} onLoginSuccess={onLoginSuccess} onLogout={onLogout} onSyncNow={onSyncNow} />
+        {offline ? (
+          <span
+            title="Сервер запущен локально на этом компьютере. Все фотографии и расчёты хранятся только на вашем диске."
+            className="hidden h-9 items-center border border-emerald-500/45 bg-emerald-500/12 px-2.5 text-[10.5px] font-semibold tracking-[.06em] whitespace-nowrap text-emerald-300 md:flex"
+          >
+            ЛОКАЛЬНО · БЕЗ ОБЛАКА
+          </span>
+        ) : (
+          <AuthButton auth={auth} syncing={syncing} onLoginSuccess={onLoginSuccess} onLogout={onLogout} onSyncNow={onSyncNow} />
+        )}
       </nav>
     </header>
   )

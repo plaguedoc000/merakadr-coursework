@@ -49,12 +49,21 @@ def decode_upload(data: bytes) -> tuple[np.ndarray, dict]:
         fmt = (im.format or "").upper()
         exif_orientation = None
         focal35 = None
+        captured_at = None
         try:
             exif = im.getexif()
             exif_orientation = exif.get(0x0112)
+            exif_ifd = exif.get_ifd(0x8769)
             # фокусное в пересчёте на 35 мм: по нему оцениваем, насколько опасен наклон камеры
-            f = exif.get_ifd(0x8769).get(0xA405)
+            f = exif_ifd.get(0xA405)
             focal35 = float(f) if f and 5 <= float(f) <= 2000 else None
+            raw_dt = exif_ifd.get(0x9003) or exif.get(0x0132)
+            if isinstance(raw_dt, bytes):
+                raw_dt = raw_dt.decode("ascii", errors="ignore")
+            if isinstance(raw_dt, str):
+                s = raw_dt.strip().rstrip("\x00")
+                if len(s) >= 19 and s[4] == ":" and s[7] == ":":
+                    captured_at = s[:10].replace(":", "-") + "T" + s[11:19]
         except Exception:
             pass
         im = ImageOps.exif_transpose(im)
@@ -69,6 +78,7 @@ def decode_upload(data: bytes) -> tuple[np.ndarray, dict]:
         "format": fmt,
         "exif_orientation": exif_orientation,
         "focal35_mm": focal35,
+        "captured_at": captured_at,
         "rotated_by_exif": bool(exif_orientation and exif_orientation != 1),
     }
     return bgr, info

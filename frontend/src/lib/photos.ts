@@ -70,7 +70,11 @@ export function photoFromServer(image: ApiImage): { photo: Photo; links: AreaLin
       links.push({ areaId: id, serverId: m.id, sig: areaSig({ points, holes }) })
       return {
         id,
-        points, holes, origin: m.origin, intensity: m.intensity,
+        points,
+        holes,
+        origin: m.origin,
+        intensity: m.intensity,
+        provenance: m.provenance,
         closed: true,
         server:
           calSig && m.area_mm2 != null
@@ -92,6 +96,9 @@ export function photoFromServer(image: ApiImage): { photo: Photo; links: AreaLin
     format: image.format,
     bitDepth: image.bit_depth,
     morePages: image.has_more_pages,
+    capturedAt: image.captured_at ?? null,
+    subject: image.subject ?? null,
+    day: image.day ?? null,
     review: image.review,
     folderPath: image.folder_path ?? '',
     url: image.urls.file,

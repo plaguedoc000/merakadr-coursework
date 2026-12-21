@@ -61,20 +61,21 @@ function toJpeg(canvas: HTMLCanvasElement) {
   )
 }
 
-// Фото до 1 МБ уходит как есть. Крупнее — уменьшаем, пока JPEG не влезет в 1 МБ
-export async function compressForUpload(file: File): Promise<File> {
-  if (/\.tiff?$/i.test(file.name) || file.type === 'image/tiff' || file.size <= LIMIT) return file
+// Фото до лимита (1 МБ онлайн, до 32 МБ локально) уходит как есть. Крупнее — уменьшаем, пока JPEG не влезет
+export async function compressForUpload(file: File, maxMb = 1.0): Promise<File> {
+  const limit = maxMb > 1 ? Math.floor(maxMb * 1024 * 1024 * 0.96) : LIMIT
+  if (/\.tiff?$/i.test(file.name) || file.type === 'image/tiff' || file.size <= limit) return file
   const url = URL.createObjectURL(file)
   let img: HTMLImageElement
   try {
     img = await loadImage(url)
   } catch {
-    throw new Error('браузер не смог открыть фото, чтобы сжать его до 1 МБ. Сохраните его как JPG')
+    throw new Error(`браузер не смог открыть фото, чтобы сжать его до ${Math.round(maxMb)} МБ. Сохраните его как JPG`)
   } finally {
     URL.revokeObjectURL(url)
   }
   const exif = exifSegment(new Uint8Array(await file.arrayBuffer()))
-  const budget = LIMIT - (exif?.length ?? 0)
+  const budget = limit - (exif?.length ?? 0)
   const w0 = img.naturalWidth
   const h0 = img.naturalHeight
   let k = Math.min(1, START_SIDE / Math.max(w0, h0))
