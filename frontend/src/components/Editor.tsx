@@ -909,7 +909,10 @@ export default function Editor({
                         ? 'Присоединить пропущенный фрагмент к текущей области (или Shift + клик)'
                         : 'Исключить тень, блик или фон из текущей области'
                   }
-                  onClick={() => setRefinement(v)}
+                  onClick={() => {
+                    setBrushSize(null)
+                    setRefinement(v)
+                  }}
                   className={cn(
                     'flex h-7 items-center gap-1 px-2.5 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-35',
                     refinement === v
@@ -942,8 +945,51 @@ export default function Editor({
               <span>Отверстия</span>
             </button>
 
+            <button
+              type="button"
+              role="switch"
+              disabled={!toDelete}
+              aria-checked={brushSize !== null}
+              onClick={() => {
+                if (!selected && toDelete) setSelectedId(toDelete.id)
+                setBrushSize((v) => (v === null ? 36 : null))
+              }}
+              title="Мягко подтянуть границу выбранного контура мышкой"
+              className={cn(
+                'flex h-7 items-center gap-1.5 border px-2.5 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-35',
+                brushSize !== null
+                  ? 'border-lab-blue bg-lab-blue text-white'
+                  : 'border-lab-sky/40 bg-lab-blue/12 text-lab-text hover:border-lab-blue hover:text-white',
+              )}
+            >
+              <Paintbrush className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Подтянуть край</span>
+            </button>
+            {brushSize !== null && (
+              <div className="flex shrink-0 border border-lab-sky/35" role="group" aria-label="Размер кисти">
+                {([
+                  [20, 'S'],
+                  [36, 'M'],
+                  [60, 'L'],
+                ] as const).map(([sz, lbl]) => (
+                  <button
+                    key={lbl}
+                    type="button"
+                    aria-pressed={brushSize === sz}
+                    onClick={() => setBrushSize(sz)}
+                    className={cn(
+                      'h-7 w-7 text-[10.5px] font-semibold transition-colors',
+                      brushSize === sz ? 'bg-lab-red text-white' : 'text-lab-text/80 hover:text-white',
+                    )}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <span className="hidden text-[11px] text-lab-text/60 sm:inline">
-              Клик по объекту или рамка вокруг
+              {brushSize !== null ? 'Тяните край контура мышкой' : 'Клик по объекту или рамка вокруг'}
             </span>
 
             <button
@@ -1119,7 +1165,7 @@ export default function Editor({
       )}
       <ImageStage
         addMode={refinement !== 'new' || !!holeTarget}
-        brushRadiusPx={tool === 'area' && !draft.length && !holeTarget && selected ? brushSize : null}
+        brushRadiusPx={(tool === 'area' || tool === 'auto') && !draft.length && !holeTarget && selected ? brushSize : null}
         photo={photo}
         tool={tool}
         zoom={zoom}

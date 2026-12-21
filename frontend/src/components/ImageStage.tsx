@@ -386,7 +386,7 @@ export default function ImageStage({
     const p = toImage(e)
     setTouch(e.pointerType !== 'mouse')
     setMouse(p)
-    if (tool === 'area' && !draft.length && brushRadiusPx && selectedId) {
+    if ((tool === 'area' || tool === 'auto') && !draft.length && brushRadiusPx && selectedId) {
       const target = photo.areas.find((a) => a.id === selectedId && a.closed)
       if (target) {
         e.stopPropagation()
@@ -483,7 +483,7 @@ export default function ImageStage({
         {box && mouse && <rect x={Math.min(box.x, mouse.x)} y={Math.min(box.y, mouse.y)}
           width={Math.abs(mouse.x-box.x)} height={Math.abs(mouse.y-box.y)} pointerEvents="none"
           fill="rgba(81,112,255,.1)" stroke="#5170ff" strokeWidth={2*u} strokeDasharray={6*u} />}
-        {interactive && tool === 'area' && !draft.length && brushRadiusPx && selectedId && mouse && (
+        {interactive && (tool === 'area' || tool === 'auto') && !draft.length && brushRadiusPx && selectedId && mouse && (
           <circle
             cx={mouse.x}
             cy={mouse.y}

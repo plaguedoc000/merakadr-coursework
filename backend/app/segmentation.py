@@ -195,8 +195,8 @@ def _auto_holes(data, poly, s):
     return poly
 
 
-def _region_quality(bgr: np.ndarray, poly: Polygon) -> tuple[float, float, float, float]:
-    """Оценивает качество выделенной области в CIE Lab: (доля кадра, контраст края, неоднородность, 30-й перцентиль градиента)."""
+def _region_quality(bgr: np.ndarray, poly: Polygon) -> tuple[float, float, float, float, float]:
+    """Оценивает качество выделенной области в CIE Lab: (доля кадра, контраст края, неоднородность, 30-й перцентиль градиента, заполненность)."""
     im, s = resize_max(bgr, 800)
     lab = cv2.cvtColor(im, cv2.COLOR_BGR2LAB).astype(np.float32)
     lab[:, :, 0] *= 100.0 / 255.0
@@ -207,8 +207,9 @@ def _region_quality(bgr: np.ndarray, poly: Polygon) -> tuple[float, float, float
     poly_s = [np.rint((np.asarray(r.coords[:-1]) + 0.5) * s - 0.5).astype(np.int32) for r in rings]
     cv2.fillPoly(mask, poly_s, 1)
     area_frac = float(mask.mean())
+    solidity = float(poly.area / max(1e-6, poly.convex_hull.area))
     if mask.sum() < 20:
-        return area_frac, 0.0, 999.0, 0.0
+        return area_frac, 0.0, 999.0, 0.0, solidity
     k3 = np.ones((3, 3), np.uint8)
     k5 = np.ones((5, 5), np.uint8)
     k7 = np.ones((7, 7), np.uint8)
@@ -225,19 +226,17 @@ def _region_quality(bgr: np.ndarray, poly: Polygon) -> tuple[float, float, float
     gmag = np.sqrt(np.sum(gx * gx + gy * gy, axis=2))
     ring = (cv2.dilate(mask, k3) > 0) & (cv2.erode(mask, k3) == 0)
     edge_q30 = float(np.percentile(gmag[ring], 30)) if ring.any() else 0.0
-    return area_frac, sep, in_mad, edge_q30
+    return area_frac, sep, in_mad, edge_q30, solidity
 
 
-def _prefer_color(c_stats: tuple[float, float, float, float], b_stats: tuple[float, float, float, float], b_conf: float) -> bool:
-    area_c, sep_c, mad_c, eq30_c = c_stats
-    area_b, _, _, eq30_b = b_stats
-    if not (0.0005 <= area_c <= 0.45):
+def _prefer_color(c_stats: tuple[float, float, float, float, float], b_stats: tuple[float, float, float, float, float], b_conf: float) -> bool:
+    area_c, sep_c, mad_c, eq30_c, sol_c = c_stats
+    area_b, _, _, eq30_b, _ = b_stats
+    if not (0.001 <= area_c <= 0.45) or sol_c < 0.75:
         return False
-    if b_conf >= 0.45 and area_c < 0.35 * area_b:
+    if b_conf >= 0.45 and area_c < 0.40 * area_b:
         return False
-    if mad_c <= 3.5 and eq30_c >= 2.2 and sep_c >= 10.0 and (b_conf < 0.65 or eq30_c > eq30_b * 1.15):
-        return True
-    if eq30_c >= 3.5 and sep_c >= 18.0 and eq30_c >= eq30_b * 1.2 and area_c <= 0.25:
+    if mad_c <= 3.2 and eq30_c >= 2.2 and sep_c >= 10.0 and sol_c >= 0.80 and (b_conf < 0.65 or eq30_c > eq30_b * 1.35):
         return True
     return False
 
@@ -327,9 +326,9 @@ def refine(store, meta, point, mode, current, holes, box, tolerance, detect_hole
             if b_poly and color_cand:
                 c_stats = _region_quality(bgr, color_cand)
                 b_stats = _region_quality(bgr, b_poly)
-                _, sep_c, mad_c, eq30_c = c_stats
-                _, _, _, eq30_b = b_stats
-                if mad_c <= 3.5 and sep_c >= 12.0 and eq30_c >= 2.5 and eq30_c >= eq30_b * 1.05:
+                _, sep_c, mad_c, eq30_c, sol_c = c_stats
+                _, _, _, eq30_b, _ = b_stats
+                if sol_c >= 0.82 and mad_c <= 3.2 and sep_c >= 12.0 and eq30_c >= 2.5 and eq30_c >= eq30_b * 1.15:
                     candidate = color_cand
                 else:
                     return _boundary_response(b_poly, b_res)
