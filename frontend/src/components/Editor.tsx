@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { AlertTriangle, Check, CircleDot, Minus, Paintbrush, Plus, RotateCcw, ScanSearch, Shapes } from 'lucide-react'
+import { AlertTriangle, Check, CircleDot, Minus, Paintbrush, Plus, RotateCcw, ScanSearch, Shapes, SlidersHorizontal } from 'lucide-react'
 import { toast } from 'sonner'
 import ImageStage, { MAX_ZOOM, type Line, type Norm } from '@/components/ImageStage'
 import Workspace, { AreaRow, REDO_ARROW, StageTitle, ToolRail, UNDO_ARROW, type CalibrationPill } from '@/components/Workspace'
@@ -40,6 +40,33 @@ type Props = {
 const ZOOMS = [1, 1.5, 2, 3, 4, 6, MAX_ZOOM]
 const ROUTINE_WARNINGS = new Set(['HIGH_UNCERTAINTY', 'VERIFY_PITCH', 'VERIFY_SCALE', 'FIXED_SETUP'])
 
+function pointInPolygon(pt: Pt, poly: Pt[]): boolean {
+  let inside = false
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x
+    const yi = poly[i].y
+    const xj = poly[j].x
+    const yj = poly[j].y
+    const hit = yi > pt.y !== yj > pt.y && pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi) + xi
+    if (hit) inside = !inside
+  }
+  return inside
+}
+
+function areaCenter(poly: Pt[]): Pt {
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  for (const p of poly) {
+    if (p.x < minX) minX = p.x
+    if (p.x > maxX) maxX = p.x
+    if (p.y < minY) minY = p.y
+    if (p.y > maxY) maxY = p.y
+  }
+  return { x: (minX + maxX) / 2, y: (minY + maxY) / 2 }
+}
+
 export default function Editor({
   photo,
   norm,
@@ -62,7 +89,8 @@ export default function Editor({
   const [ruler, setRuler] = useState<Line | null>(null)
   const [busy, setBusy] = useState(false)
   const [refinement, setRefinement] = useState<RefineMode>('new')
-  const [strategy, setStrategy] = useState<RefineStrategy>('color')
+  const [strategy, setStrategy] = useState<RefineStrategy>('auto')
+  const [showAutoTuning, setShowAutoTuning] = useState(false)
   const [brushSize, setBrushSize] = useState<number | null>(null)
   const [tolerance, setTolerance] = useState(25)
   const [detectHoles, setDetectHoles] = useState(true)
@@ -233,8 +261,27 @@ export default function Editor({
               : undefined),
         }
       })
+      const targetId = target?.id
+      let replaceId = targetId
+      if (mode === 'new' && !replaceId) {
+        const probe = end ? { x: (p.x + end.x) / 2, y: (p.y + end.y) / 2 } : p
+        const minX = end ? Math.min(p.x, end.x) : 0
+        const maxX = end ? Math.max(p.x, end.x) : 0
+        const minY = end ? Math.min(p.y, end.y) : 0
+        const maxY = end ? Math.max(p.y, end.y) : 0
+        const hit = photo.areas.find((a) => {
+          if (!a.closed || a.points.length < 3) return false
+          if (pointInPolygon(probe, a.points)) return true
+          if (end) {
+            const c = areaCenter(a.points)
+            return c.x >= minX && c.x <= maxX && c.y >= minY && c.y <= maxY
+          }
+          return false
+        })
+        if (hit) replaceId = hit.id
+      }
       remember()
-      onChange(ph => ({ areas: [...ph.areas.filter(a => a.id !== target?.id), ...added] }))
+      onChange(ph => ({ areas: [...ph.areas.filter(a => a.id !== replaceId), ...added] }))
       setSelectedId(added[0].id)
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Не удалось найти контур. Обведите объект в «Области»')
@@ -570,7 +617,7 @@ export default function Editor({
   } else if (tool === 'segment') {
     mobileHint = photo.segment ? 'Тяните концы отрезка' : 'Протяните линию по шкале'
   } else if (tool === 'auto') {
-    mobileHint = refinement === 'add' ? 'Нажмите, чтобы добавить часть' : refinement === 'subtract' ? 'Нажмите, чтобы убрать лишнее' : 'Касание объекта или рамка'
+    mobileHint = refinement === 'add' ? 'Нажмите, чтобы добавить часть' : refinement === 'subtract' ? 'Нажмите, чтобы убрать лишнее' : 'Клик по объекту или рамка вокруг'
   } else if (tool === 'area') {
     mobileHint = holeTarget ? (draft.length ? `Отверстие: точек ${draft.length}` : 'Обведите отверстие внутри') : draft.length ? `Точек: ${draft.length}` : 'Ставьте точки по краю'
   } else if (tool === 'ruler') {
@@ -842,98 +889,134 @@ export default function Editor({
       )}
 
       {tool === 'auto' && (
-        <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-2 border border-lab-sky/25 bg-[#0A0D22]/90 px-2.5 py-1.5 font-mono text-xs lg:px-3">
-          <div className="flex shrink-0 border border-lab-sky/35" role="group" aria-label="Метод автовыделения">
-            {([
-              ['color', 'По цвету', 'Классическое выделение по цвету и контрасту'],
-              ['boundary', 'По границе', 'Для ран и трансплантатов со слабым контрастом: замкнутый контур в CIE Lab'],
-            ] as const).map(([v, label, hint]) => (
-              <button
-                key={v}
-                type="button"
-                aria-pressed={strategy === v}
-                title={hint}
-                onClick={() => setStrategy(v)}
-                className={cn(
-                  'h-7 px-2.5 text-[11px] font-semibold transition-colors',
-                  strategy === v ? 'bg-lab-blue text-white' : 'text-lab-text/80 hover:bg-white/[.05] hover:text-white',
-                )}
-              >
-                {label}
-              </button>
-            ))}
+        <div className="flex min-h-9 shrink-0 flex-col border border-lab-sky/25 bg-[#0A0D22]/90 font-mono text-xs">
+          <div className="flex min-h-9 flex-wrap items-center gap-2 px-2.5 py-1.5 lg:px-3">
+            <div className="flex shrink-0 border border-lab-sky/35" role="group" aria-label="Режим автовыделения">
+              {([
+                ['new', 'Выделить', null],
+                ['add', 'Добавить', <Plus key="p" className="size-3" aria-hidden="true" />],
+                ['subtract', 'Убрать', <Minus key="m" className="size-3" aria-hidden="true" />],
+              ] as const).map(([v, text, icon]) => (
+                <button
+                  key={v}
+                  type="button"
+                  disabled={v !== 'new' && !toDelete}
+                  aria-pressed={refinement === v}
+                  title={
+                    v === 'new'
+                      ? 'Выделить новый объект (клик внутри или рамка)'
+                      : v === 'add'
+                        ? 'Присоединить пропущенный фрагмент к текущей области (или Shift + клик)'
+                        : 'Исключить тень, блик или фон из текущей области'
+                  }
+                  onClick={() => setRefinement(v)}
+                  className={cn(
+                    'flex h-7 items-center gap-1 px-2.5 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-35',
+                    refinement === v
+                      ? v === 'subtract'
+                        ? 'bg-lab-blue text-white'
+                        : 'bg-lab-red text-white'
+                      : 'text-lab-text/80 hover:bg-white/[.05] hover:text-white',
+                  )}
+                >
+                  {icon}
+                  <span>{text}</span>
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={detectHoles}
+              onClick={() => setDetectHoles((v) => !v)}
+              title="Автоматически вычитать внутренние отверстия и просветы внутри объекта"
+              className={cn(
+                'flex h-7 items-center gap-1.5 border px-2.5 text-[11px] font-medium transition-colors',
+                detectHoles
+                  ? 'border-lab-blue/70 bg-lab-blue/20 text-white'
+                  : 'border-lab-sky/30 text-lab-text/65 hover:border-lab-sky/60 hover:text-white',
+              )}
+            >
+              <CircleDot className={cn('size-3.5 shrink-0', detectHoles ? 'text-lab-sky' : 'text-lab-text/45')} aria-hidden="true" />
+              <span>Отверстия</span>
+            </button>
+
+            <span className="hidden text-[11px] text-lab-text/60 sm:inline">
+              Клик по объекту или рамка вокруг
+            </span>
+
+            <button
+              type="button"
+              aria-expanded={showAutoTuning}
+              onClick={() => setShowAutoTuning((v) => !v)}
+              className={cn(
+                'ml-auto flex h-7 items-center gap-1.5 border px-2.5 text-[11px] font-medium transition-colors',
+                showAutoTuning || strategy !== 'auto' || tolerance !== 25
+                  ? 'border-lab-sky/60 bg-lab-blue/15 text-white'
+                  : 'border-lab-sky/25 text-lab-text/70 hover:border-lab-sky/50 hover:text-white',
+              )}
+            >
+              <SlidersHorizontal className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Настройки</span>
+              {(strategy !== 'auto' || tolerance !== 25) && (
+                <span className="size-1.5 rounded-full bg-lab-blue" aria-hidden="true" />
+              )}
+            </button>
           </div>
 
-          <div className="flex shrink-0 border border-lab-sky/35" role="group" aria-label="Режим автовыделения">
-            {([
-              ['new', 'Выделить', null],
-              ['add', 'Добавить', <Plus key="p" className="size-3" aria-hidden="true" />],
-              ['subtract', 'Убрать', <Minus key="m" className="size-3" aria-hidden="true" />],
-            ] as const).map(([v, text, icon]) => (
-              <button
-                key={v}
-                type="button"
-                disabled={v !== 'new' && !toDelete}
-                aria-pressed={refinement === v}
-                title={
-                  v === 'new'
-                    ? 'Выделить новый объект (клик внутри или рамка)'
-                    : v === 'add'
-                      ? 'Присоединить пропущенный фрагмент к текущей области (или Shift + клик)'
-                      : 'Исключить тень, блик или фон из текущей области'
-                }
-                onClick={() => setRefinement(v)}
-                className={cn(
-                  'flex h-7 items-center gap-1 px-2.5 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-35',
-                  refinement === v
-                    ? v === 'subtract'
-                      ? 'bg-lab-blue text-white'
-                      : 'bg-lab-red text-white'
-                    : 'text-lab-text/80 hover:bg-white/[.05] hover:text-white',
-                )}
-              >
-                {icon}
-                <span>{text}</span>
-              </button>
-            ))}
-          </div>
+          {showAutoTuning && (
+            <div className="flex flex-wrap items-center gap-2 border-t border-lab-sky/20 bg-[#070A1A]/90 px-2.5 py-1.5 lg:px-3">
+              <div className="flex shrink-0 border border-lab-sky/35" role="group" aria-label="Метод автовыделения">
+                {([
+                  ['auto', 'Авто', 'Автоматический выбор между границей и цветом'],
+                  ['boundary', 'По границе', 'Для ран и трансплантатов со слабым контрастом: замкнутый контур в CIE Lab'],
+                  ['color', 'По цвету', 'Классическое выделение по цвету и контрасту'],
+                ] as const).map(([v, label, hint]) => (
+                  <button
+                    key={v}
+                    type="button"
+                    aria-pressed={strategy === v}
+                    title={hint}
+                    onClick={() => setStrategy(v)}
+                    className={cn(
+                      'h-7 px-2.5 text-[11px] font-semibold transition-colors',
+                      strategy === v ? 'bg-lab-blue text-white' : 'text-lab-text/80 hover:bg-white/[.05] hover:text-white',
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
 
-          <label className="flex items-center gap-2 text-[11px] text-lab-text/80" title="Чувствительность к отличиям цвета и яркости">
-            <span>Допуск</span>
-            <input
-              aria-label="Допуск"
-              type="range"
-              min="1"
-              max="90"
-              value={tolerance}
-              className="w-20 accent-lab-blue"
-              onChange={(e) => setTolerance(Number(e.target.value))}
-            />
-            <span className="w-5 text-right font-semibold text-white tabular-nums">{tolerance}</span>
-          </label>
+              <label className="flex items-center gap-2 text-[11px] text-lab-text/80" title="Чувствительность к отличиям цвета и яркости">
+                <span>Допуск</span>
+                <input
+                  aria-label="Допуск"
+                  type="range"
+                  min="1"
+                  max="90"
+                  value={tolerance}
+                  className="w-24 accent-lab-blue"
+                  onChange={(e) => setTolerance(Number(e.target.value))}
+                />
+                <span className="w-5 text-right font-semibold text-white tabular-nums">{tolerance}</span>
+              </label>
 
-          <button
-            type="button"
-            role="switch"
-            aria-checked={detectHoles}
-            onClick={() => setDetectHoles((v) => !v)}
-            title="Автоматически вычитать внутренние отверстия и просветы внутри объекта"
-            className={cn(
-              'flex h-7 items-center gap-1.5 border px-2.5 text-[11px] font-medium transition-colors',
-              detectHoles
-                ? 'border-lab-blue/70 bg-lab-blue/20 text-white'
-                : 'border-lab-sky/30 text-lab-text/65 hover:border-lab-sky/60 hover:text-white',
-            )}
-          >
-            <CircleDot className={cn('size-3.5 shrink-0', detectHoles ? 'text-lab-sky' : 'text-lab-text/45')} aria-hidden="true" />
-            <span>Отверстия</span>
-          </button>
-
-          <span className="ml-auto hidden text-[11px] text-lab-text/55 xl:inline">
-            {strategy === 'boundary'
-              ? 'Клик в центр или рамка вокруг раны (рамка точнее при слабом контрасте)'
-              : 'Клик по объекту или рамка'}
-          </span>
+              {(strategy !== 'auto' || tolerance !== 25) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStrategy('auto')
+                    setTolerance(25)
+                  }}
+                  className="ml-auto text-[11px] font-medium text-lab-sky hover:text-white hover:underline"
+                >
+                  Сброс
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 

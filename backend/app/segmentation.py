@@ -7,7 +7,7 @@ import numpy as np
 from shapely import Polygon, get_parts, make_valid, set_precision
 
 from .contour import autocontour
-from .errors import bad_input
+from .errors import AppError, bad_input
 from .geometry import to_points
 from .imaging import resize_max
 from .scientific import read_tiff
@@ -195,16 +195,101 @@ def _auto_holes(data, poly, s):
     return poly
 
 
+def _region_quality(bgr: np.ndarray, poly: Polygon) -> tuple[float, float, float, float]:
+    """Оценивает качество выделенной области в CIE Lab: (доля кадра, контраст края, неоднородность, 30-й перцентиль градиента)."""
+    im, s = resize_max(bgr, 800)
+    lab = cv2.cvtColor(im, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lab[:, :, 0] *= 100.0 / 255.0
+    lab[:, :, 1] -= 128.0
+    lab[:, :, 2] -= 128.0
+    mask = np.zeros(im.shape[:2], np.uint8)
+    rings = [poly.exterior, *poly.interiors]
+    poly_s = [np.rint((np.asarray(r.coords[:-1]) + 0.5) * s - 0.5).astype(np.int32) for r in rings]
+    cv2.fillPoly(mask, poly_s, 1)
+    area_frac = float(mask.mean())
+    if mask.sum() < 20:
+        return area_frac, 0.0, 999.0, 0.0
+    k3 = np.ones((3, 3), np.uint8)
+    k5 = np.ones((5, 5), np.uint8)
+    k7 = np.ones((7, 7), np.uint8)
+    inner = cv2.erode(mask, k5) > 0
+    if inner.sum() < 15:
+        inner = mask > 0
+    outer = (cv2.dilate(mask, k7) > 0) & (cv2.dilate(mask, k3) == 0)
+    in_med = np.median(lab[inner], axis=0)
+    out_med = np.median(lab[outer], axis=0) if outer.any() else in_med
+    sep = float(np.linalg.norm(in_med - out_med))
+    in_mad = float(np.median(np.linalg.norm(lab[inner] - in_med, axis=1)))
+    gx = cv2.Sobel(lab, cv2.CV_32F, 1, 0, ksize=3) / 8.0
+    gy = cv2.Sobel(lab, cv2.CV_32F, 0, 1, ksize=3) / 8.0
+    gmag = np.sqrt(np.sum(gx * gx + gy * gy, axis=2))
+    ring = (cv2.dilate(mask, k3) > 0) & (cv2.erode(mask, k3) == 0)
+    edge_q30 = float(np.percentile(gmag[ring], 30)) if ring.any() else 0.0
+    return area_frac, sep, in_mad, edge_q30
+
+
+def _prefer_color(c_stats: tuple[float, float, float, float], b_stats: tuple[float, float, float, float], b_conf: float) -> bool:
+    area_c, sep_c, mad_c, eq30_c = c_stats
+    area_b, _, _, eq30_b = b_stats
+    if not (0.0005 <= area_c <= 0.45):
+        return False
+    if b_conf >= 0.45 and area_c < 0.35 * area_b:
+        return False
+    if mad_c <= 3.5 and eq30_c >= 2.2 and sep_c >= 10.0 and (b_conf < 0.65 or eq30_c > eq30_b * 1.15):
+        return True
+    if eq30_c >= 3.5 and sep_c >= 18.0 and eq30_c >= eq30_b * 1.2 and area_c <= 0.25:
+        return True
+    return False
+
+
+def _boundary_response(poly: Polygon, res: dict) -> dict:
+    regions = [_region(p) for p in _polygons(set_precision(poly, 0.001))]
+    if not regions:
+        raise bad_input("EMPTY_SELECTION", "Поправка удалит весь объект. Уменьшите допуск.")
+    return dict(
+        regions=regions,
+        warnings=res["warnings"],
+        confidence=res["confidence"],
+        spread_pct=res["spread_pct"],
+        algorithm=res["algorithm"],
+    )
+
+
+def _poly_from_boundary(res: dict) -> Polygon | None:
+    poly = Polygon(res["points"])
+    if not poly.is_valid:
+        poly = max(_polygons(poly), key=lambda p: p.area, default=None)
+    return poly
+
+
+def _box_color_candidate(data, s, box):
+    h, w = data.shape[:2]
+    corners = to_points(box, min_points=2, max_points=2)
+    (left, top), (right, bottom) = np.sort((corners * s).astype(int), axis=0)
+    if left < 0 or top < 0 or right > w or bottom > h or min(right - left, bottom - top) < 6:
+        raise bad_input("BAD_BOX", "Рамка должна находиться внутри снимка и охватывать объект")
+    patch = data[top:bottom, left:right]
+    border = np.vstack([patch[0], patch[-1], patch[:, 0], patch[:, -1]])
+    dist = _distance(patch, _palette(border))
+    scaled = cv2.normalize(dist, None, 0, 255, cv2.NORM_MINMAX, cv2.CV_8U)
+    mask = np.zeros((h, w), np.uint8)
+    threshold, _ = cv2.threshold(scaled, 0, 1, cv2.THRESH_OTSU)
+    roi = (scaled > max(0, threshold * 0.25)).astype(np.uint8)
+    mask[top:bottom, left:right] = cv2.morphologyEx(roi, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    return max(_components(mask, s, 9), key=lambda p: p.area, default=None)
+
+
 def refine(store, meta, point, mode, current, holes, box, tolerance, detect_holes, strategy="auto"):
     if mode != "new" and not current:
         raise bad_input("NO_SELECTION", "Сначала выделите область для уточнения")
+    x0, y0 = to_points([point], name="point")[0]
+    if not (0 <= x0 < meta["width"] and 0 <= y0 < meta["height"]):
+        raise bad_input("POINT_OUTSIDE", "Точка вне снимка")
     if strategy == "boundary":
         from .boundary import find_boundary
 
         res = find_boundary(store.load_bgr(meta["id"]), point, box=box, tolerance=tolerance)
-        poly = Polygon(res["points"])
-        if not poly.is_valid:
-            poly = max(_polygons(poly), key=lambda p: p.area, default=None)
+        poly = _poly_from_boundary(res)
         if not poly:
             raise bad_input("NOTHING_FOUND", "Не удалось построить замкнутый контур. Попробуйте рамку или ручную обводку.")
         if mode != "new":
@@ -219,57 +304,102 @@ def refine(store, meta, point, mode, current, holes, box, tolerance, detect_hole
             if mode == "subtract" and not poly.intersects(base):
                 raise bad_input("OUTSIDE_ROI", "Щёлкните по лишнему фрагменту внутри выделения")
             poly = base.difference(poly) if mode == "subtract" else base.union(poly)
-        regions = [_region(p) for p in _polygons(set_precision(poly, 0.001))]
-        if not regions:
-            raise bad_input("EMPTY_SELECTION", "Поправка удалит весь объект. Уменьшите допуск.")
-        return dict(
-            regions=regions,
-            warnings=res["warnings"],
-            confidence=res["confidence"],
-            spread_pct=res["spread_pct"],
-            algorithm=res["algorithm"],
-        )
+        return _boundary_response(poly, res)
     data, s = _features(store, meta)
     h, w = data.shape[:2]
-    x0, y0 = to_points([point], name="point")[0]
-    if not (0 <= x0 < meta["width"] and 0 <= y0 < meta["height"]):
-        raise bad_input("POINT_OUTSIDE", "Точка вне снимка")
     x, y = min(w - 1, int(x0 * s)), min(h - 1, int(y0 * s))
     warnings = []
     candidate = None
-    if box:
-        corners = to_points(box, min_points=2, max_points=2)
-        (left, top), (right, bottom) = np.sort((corners * s).astype(int), axis=0)
-        if left < 0 or top < 0 or right > w or bottom > h or min(right - left, bottom - top) < 6:
-            raise bad_input("BAD_BOX", "Рамка должна находиться внутри снимка и охватывать объект")
-        patch = data[top:bottom, left:right]
-        border = np.vstack([patch[0], patch[-1], patch[:, 0], patch[:, -1]])
-        dist = _distance(patch, _palette(border))
-        scaled = cv2.normalize(dist, None, 0, 255, cv2.NORM_MINMAX, cv2.CV_8U)
-        mask = np.zeros((h, w), np.uint8)
-        threshold, _ = cv2.threshold(scaled, 0, 1, cv2.THRESH_OTSU)
-        roi = (scaled > max(0, threshold * 0.25)).astype(np.uint8)
-        mask[top:bottom, left:right] = cv2.morphologyEx(roi, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
-        candidate = max(_components(mask, s, 9), key=lambda p: p.area, default=None)
-    elif mode == "subtract" or meta.get("bit_depth") == 16:
-        mask = _seed_mask(data, x, y, tolerance)
-        candidate = max(_components(mask, s, 4), key=lambda p: p.area, default=None)
-        if candidate and not detect_holes:
-            candidate = Polygon(candidate.exterior)
-    else:
-        cal = meta.get("calibration") or {}
-        if cal.get("reference") == "grid":
-            candidate = _grid_object(data, x, y, cal["pitch_px"], tolerance, s)
-    if candidate is None and not box and mode != "subtract" and meta.get("bit_depth") != 16:
-        result = autocontour(store.load_bgr(meta["id"]), point, tolerance)
-        warnings = result["warnings"]
-        candidate = Polygon(result["points_px"])
-        if not candidate.is_valid:
-            # При текстурном шуме ищем связную границу повторно после сглаживания.
-            smoothed = cv2.GaussianBlur(store.load_bgr(meta["id"]), (0, 0), 1.1)
-            retry = autocontour(smoothed, point, tolerance)
-            warnings = retry["warnings"]
-            candidate = max(_polygons(Polygon(retry["points_px"])), key=lambda p: p.area, default=None)
+    if strategy == "auto" and mode == "new" and meta.get("bit_depth") != 16:
+        from .boundary import find_boundary
+
+        bgr = store.load_bgr(meta["id"])
+        frame_area = float(meta["width"] * meta["height"])
+        if box:
+            color_cand = _box_color_candidate(data, s, box)
+            b_res = None
+            b_poly = None
+            try:
+                b_res = find_boundary(bgr, point, box=box, tolerance=tolerance)
+                b_poly = _poly_from_boundary(b_res)
+            except AppError:
+                pass
+            if b_poly and color_cand:
+                c_stats = _region_quality(bgr, color_cand)
+                b_stats = _region_quality(bgr, b_poly)
+                _, sep_c, mad_c, eq30_c = c_stats
+                _, _, _, eq30_b = b_stats
+                if mad_c <= 3.5 and sep_c >= 12.0 and eq30_c >= 2.5 and eq30_c >= eq30_b * 1.05:
+                    candidate = color_cand
+                else:
+                    return _boundary_response(b_poly, b_res)
+            elif b_poly:
+                return _boundary_response(b_poly, b_res)
+            else:
+                candidate = color_cand
+        else:
+            cal = meta.get("calibration") or {}
+            if cal.get("reference") == "grid":
+                grid_cand = _grid_object(data, x, y, cal["pitch_px"], tolerance, s)
+                if grid_cand is not None and grid_cand.area / frame_area >= 0.0015:
+                    candidate = grid_cand
+            if candidate is None:
+                b_res = None
+                b_poly = None
+                try:
+                    b_res = find_boundary(bgr, point, tolerance=tolerance)
+                    b_poly = _poly_from_boundary(b_res)
+                except AppError:
+                    pass
+                c_res = None
+                c_poly = None
+                try:
+                    c_res = autocontour(bgr, point, tolerance)
+                    c_cand = Polygon(c_res["points_px"])
+                    if not c_cand.is_valid:
+                        smoothed = cv2.GaussianBlur(bgr, (0, 0), 1.1)
+                        retry = autocontour(smoothed, point, tolerance)
+                        c_res = retry
+                        c_cand = max(_polygons(Polygon(retry["points_px"])), key=lambda p: p.area, default=None)
+                    if c_cand and c_cand.area >= 9:
+                        c_poly = c_cand
+                except AppError:
+                    pass
+                if b_poly and c_poly:
+                    c_stats = _region_quality(bgr, c_poly)
+                    b_stats = _region_quality(bgr, b_poly)
+                    if _prefer_color(c_stats, b_stats, float(b_res["confidence"])):
+                        candidate = c_poly
+                        warnings = c_res["warnings"]
+                    else:
+                        return _boundary_response(b_poly, b_res)
+                elif b_poly:
+                    return _boundary_response(b_poly, b_res)
+                elif c_poly:
+                    candidate = c_poly
+                    warnings = c_res["warnings"]
+    if candidate is None:
+        if box:
+            candidate = _box_color_candidate(data, s, box)
+        elif mode == "subtract" or meta.get("bit_depth") == 16:
+            mask = _seed_mask(data, x, y, tolerance)
+            candidate = max(_components(mask, s, 4), key=lambda p: p.area, default=None)
+            if candidate and not detect_holes:
+                candidate = Polygon(candidate.exterior)
+        else:
+            cal = meta.get("calibration") or {}
+            if cal.get("reference") == "grid":
+                candidate = _grid_object(data, x, y, cal["pitch_px"], tolerance, s)
+        if candidate is None and not box and mode != "subtract" and meta.get("bit_depth") != 16:
+            result = autocontour(store.load_bgr(meta["id"]), point, tolerance)
+            warnings = result["warnings"]
+            candidate = Polygon(result["points_px"])
+            if not candidate.is_valid:
+                # При текстурном шуме ищем связную границу повторно после сглаживания.
+                smoothed = cv2.GaussianBlur(store.load_bgr(meta["id"]), (0, 0), 1.1)
+                retry = autocontour(smoothed, point, tolerance)
+                warnings = retry["warnings"]
+                candidate = max(_polygons(Polygon(retry["points_px"])), key=lambda p: p.area, default=None)
     if candidate and not detect_holes and mode != "subtract":
         candidate = Polygon(candidate.exterior)
     if candidate and detect_holes and not box and mode != "subtract" and not candidate.interiors:

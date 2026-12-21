@@ -452,6 +452,7 @@ export default function ImageStage({
     const d = drag.current
     drag.current = null
     setDragging(false)
+    setBoxStart(null)
     if (touch) setMouse(null)
     if (d?.kind === 'tap' && d.start && tool === 'auto' && Math.min(Math.abs(e.clientX - d.x), Math.abs(e.clientY - d.y)) >= 8) {
       onWand(d.start, d.shift, toImage(e))
@@ -468,9 +469,10 @@ export default function ImageStage({
   function onCancel() {
     drag.current = null
     setDragging(false)
+    setBoxStart(null)
   }
 
-  const selectable = !addMode && (!tool || tool === 'auto' || (tool === 'area' && !draft.length))
+  const selectable = !addMode && (!tool || (tool === 'area' && !draft.length))
 
   function shapes(u: number, interactive: boolean) {
     const glow = { filter: 'drop-shadow(0 0 5px rgba(81,112,255,.8))' }

@@ -589,3 +589,50 @@ def test_series_xlsx_and_operator_comparison(client):
     assert cmp["icc_2_1"] > 0.98
     assert cmp["median_dice"] > 0.98
 
+
+def test_auto_strategy_routes_wound_vs_flat_shape(client):
+    rng = np.random.default_rng(7)
+    # 1. Заживающий трансплантат: цвет внутри близок к коже снаружи, граница — рубцовый валик с мягким размытием
+    yy, xx = np.mgrid[0:600, 0:600].astype(np.float32)
+    grad = ((xx - 300.0) / 300.0) * 14.0
+    wound = np.clip(
+        np.array([172.0, 188.0, 212.0])[None, None, :] + grad[:, :, None] + rng.normal(0, 4.0, (600, 600, 3)),
+        0, 255,
+    ).astype(np.uint8)
+    # Розово-тёмный рубцовый валик по периметру трансплантата (с небольшим разрывом, через который заливка по цвету утекает в фон)
+    cv2.ellipse(wound, (300, 300), (85, 65), 10, 12, 355, (115, 130, 198), 7)
+    wound = cv2.GaussianBlur(wound, (7, 7), 1.8)
+    w_id = add(client, wound)["id"]
+    w_resp = client.post(f"/api/images/{w_id}/refine", json={"point": [300, 300], "mode": "new", "strategy": "auto"})
+    assert w_resp.status_code == 200
+    w_body = w_resp.json()
+    assert w_body.get("algorithm") == "boundary_dp_v1"
+    w_area = Polygon(w_body["regions"][0]["points"]).area
+    assert 0.6 * (np.pi * 85 * 65) < w_area < 1.4 * (np.pi * 85 * 65)
+
+    # 2. Резкий однородный прямоугольник (как лист А4) — площадь точная (<3%)
+    flat = np.full((600, 800, 3), (120, 150, 180), dtype=np.uint8)
+    cv2.rectangle(flat, (200, 120), (600, 480), (242, 240, 238), -1)
+    f_id = add(client, flat)["id"]
+    f_resp = client.post(f"/api/images/{f_id}/refine", json={"point": [400, 300], "mode": "new", "strategy": "auto"})
+    assert f_resp.status_code == 200
+    f_area = Polygon(f_resp.json()["regions"][0]["points"]).area
+    assert f_area == pytest.approx(400 * 360, rel=0.03)
+
+    # 3. Слабоконтрастный участок внутри крупной области — режим рамки удерживает контур внутри рамки
+    faint = np.full((600, 600, 3), (195, 200, 210), dtype=np.uint8)
+    cv2.ellipse(faint, (300, 300), (220, 190), 0, 0, 360, (165, 175, 192), -1)
+    cv2.ellipse(faint, (300, 300), (62, 52), 0, 0, 360, (152, 162, 182), -1)
+    cv2.ellipse(faint, (300, 300), (62, 52), 0, 0, 360, (130, 138, 168), 3)
+    b_id = add(client, faint)["id"]
+    b_resp = client.post(
+        f"/api/images/{b_id}/refine",
+        json={"point": [300, 300], "box": [[210, 220], [390, 380]], "mode": "new", "strategy": "auto"},
+    )
+    assert b_resp.status_code == 200
+    b_poly = Polygon(b_resp.json()["regions"][0]["points"])
+    minx, miny, maxx, maxy = b_poly.bounds
+    assert 195 <= minx and maxx <= 405 and 205 <= miny and maxy <= 395
+    assert 0.55 * (np.pi * 62 * 52) < b_poly.area < 1.45 * (np.pi * 62 * 52)
+
+

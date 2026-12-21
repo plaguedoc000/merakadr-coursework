@@ -341,11 +341,11 @@ def find_boundary(
                 "message": f"Граница выражена слабо (разброс {spread_pct:.0f}%) — проверьте и при необходимости подтяните край.",
             }
         )
-    if box_work is None and est_r_work > 0.24 * min(lab_f.shape[0], lab_f.shape[1]):
+    if box_work is None and est_r_work > 0.18 * min(lab_f.shape[0], lab_f.shape[1]):
         warnings.append(
             {
                 "code": "USE_BOX_HINT",
-                "message": "Выделен крупный контур — при слабом контрасте обведите нужный участок рамкой.",
+                "message": "Слабый контраст — протяните рамку вокруг объекта для точного контура.",
             }
         )
 
